@@ -147,8 +147,14 @@ export const PersonNodeCard = memo(function PersonNodeCard({
               {person.occupation}
             </p>
           ) : (
-            <p className="mt-0.5 truncate text-[12px] text-slate-400">
-              Tocar para editar detalhes
+            <p className="mt-0.5 truncate text-[12px] text-teal-700/80">
+              Clica para preencher detalhes
+            </p>
+          )}
+
+          {person.createdBy && (
+            <p className="mt-1 truncate text-[11px] text-slate-400">
+              Por {person.createdBy}
             </p>
           )}
         </div>
@@ -162,8 +168,8 @@ export const PersonNodeCard = memo(function PersonNodeCard({
             e.stopPropagation();
             onQuickAdd(person.id);
           }}
-          title="Adicionar familiar ligado"
-          aria-label={`Adicionar familiar a ${person.firstName}`}
+          title="Criar novo cartão ligado"
+          aria-label={`Criar novo cartão ligado a ${person.firstName}`}
           className="nodrag nopan absolute -bottom-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm opacity-100 sm:opacity-0 group-hover:opacity-100 hover:border-teal-700 hover:bg-teal-700 hover:text-white transition-all focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
         >
           <Plus className="h-3.5 w-3.5" />

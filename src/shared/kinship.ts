@@ -13,6 +13,17 @@ export function fullName(p: PersonNode): string {
   return `${p.firstName} ${p.lastName}`.trim();
 }
 
+export function splitFullName(raw: string): { firstName: string; lastName: string } {
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  if (!clean) return { firstName: '', lastName: '' };
+  const idx = clean.indexOf(' ');
+  if (idx === -1) return { firstName: clean, lastName: '' };
+  return {
+    firstName: clean.slice(0, idx),
+    lastName: clean.slice(idx + 1),
+  };
+}
+
 export function normalizeRelationInput(
   fromPerson: PersonNode,
   toPerson: PersonNode,

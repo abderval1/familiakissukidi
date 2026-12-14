@@ -199,7 +199,12 @@ export function ShareModal({
 interface RootEditModalProps {
   tree: FamilyTree;
   canEdit: boolean;
-  onSave: (patch: { title: string; rootLabel: string; rootPersonId: string | null }) => void;
+  onSave: (patch: {
+    title: string;
+    rootLabel: string;
+    rootPersonId: string | null;
+    rootCreatedBy: string;
+  }) => void;
   onClose: () => void;
 }
 
@@ -212,14 +217,16 @@ export function RootEditModal({
   const [title, setTitle] = useState(tree.title);
   const [rootLabel, setRootLabel] = useState(tree.rootLabel);
   const [rootPersonId, setRootPersonId] = useState<string>(tree.rootPersonId ?? '');
+  const [rootCreatedBy, setRootCreatedBy] = useState<string>(tree.rootCreatedBy ?? '');
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEdit || !rootCreatedBy.trim()) return;
     onSave({
       title: title.trim() || tree.title,
       rootLabel: rootLabel.trim() || tree.rootLabel,
       rootPersonId: rootPersonId || null,
+      rootCreatedBy: rootCreatedBy.trim(),
     });
     onClose();
   };
@@ -289,6 +296,21 @@ export function RootEditModal({
             </select>
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Adicionado na raiz por *
+            </label>
+            <input
+              type="text"
+              required
+              disabled={!canEdit}
+              value={rootCreatedBy}
+              onChange={(e) => setRootCreatedBy(e.target.value)}
+              placeholder="Obrigatório — quem adicionou/definiu esta raiz"
+              className="w-full rounded-xl border border-teal-700/30 bg-teal-50/30 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -313,32 +335,37 @@ export function RootEditModal({
 }
 
 interface NewTreeModalProps {
+  defaultCreatorName: string;
   onCreateTree: (data: {
     title: string;
     rootLabel: string;
-    founderFirstName: string;
-    founderLastName: string;
+    founderFullName: string;
+    createdBy: string;
   }) => Promise<void>;
   onClose: () => void;
 }
 
-export function NewTreeModal({ onCreateTree, onClose }: NewTreeModalProps) {
+export function NewTreeModal({
+  defaultCreatorName,
+  onCreateTree,
+  onClose,
+}: NewTreeModalProps) {
   const [title, setTitle] = useState('');
   const [rootLabel, setRootLabel] = useState('');
-  const [founderFirstName, setFounderFirstName] = useState('');
-  const [founderLastName, setFounderLastName] = useState('');
+  const [founderFullName, setFounderFullName] = useState('');
+  const [createdBy, setCreatedBy] = useState(defaultCreatorName);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !founderFirstName.trim()) return;
+    if (!title.trim() || !founderFullName.trim() || !createdBy.trim()) return;
     setSubmitting(true);
     try {
       await onCreateTree({
         title: title.trim(),
-        rootLabel: rootLabel.trim() || `${founderFirstName} ${founderLastName}`.trim(),
-        founderFirstName: founderFirstName.trim(),
-        founderLastName: founderLastName.trim(),
+        rootLabel: rootLabel.trim() || founderFullName.trim(),
+        founderFullName: founderFullName.trim(),
+        createdBy: createdBy.trim(),
       });
       onClose();
     } finally {
@@ -390,32 +417,32 @@ export function NewTreeModal({ onCreateTree, onClose }: NewTreeModalProps) {
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Nome da Pessoa Raiz *
-              </label>
-              <input
-                type="text"
-                required
-                value={founderFirstName}
-                onChange={(e) => setFounderFirstName(e.target.value)}
-                placeholder="Ex: António"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Sobrenome
-              </label>
-              <input
-                type="text"
-                value={founderLastName}
-                onChange={(e) => setFounderLastName(e.target.value)}
-                placeholder="Ex: Silva"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Nome completo da Pessoa Raiz *
+            </label>
+            <input
+              type="text"
+              required
+              value={founderFullName}
+              onChange={(e) => setFounderFullName(e.target.value)}
+              placeholder="Ex: António Silva"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Adicionado na raiz por (teu nome) *
+            </label>
+            <input
+              type="text"
+              required
+              value={createdBy}
+              onChange={(e) => setCreatedBy(e.target.value)}
+              placeholder="Obrigatório — Ex: João Kissukidi"
+              className="w-full rounded-xl border border-teal-700/30 bg-teal-50/30 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+            />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

@@ -1,7 +1,27 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { Crown, GitCompare, Trash2, Upload, UserPlus, X } from 'lucide-react';
-import { computeKinship, fullName } from '../shared/kinship.ts';
-import type { FamilyTree, Gender, PersonNode } from '../shared/types.ts';
+import { computeKinship, fullName, splitFullName } from '../shared/kinship.ts';
+import type {
+  FamilyTree,
+  Gender,
+  PersonNode,
+  UserRelationInput,
+} from '../shared/types.ts';
+
+const QUICK_RELATIONS: Array<{ value: UserRelationInput; label: string }> = [
+  { value: 'Filho', label: 'Filho de' },
+  { value: 'Filha', label: 'Filha de' },
+  { value: 'Esposa', label: 'Esposa de' },
+  { value: 'Marido', label: 'Esposo de' },
+  { value: 'Pai', label: 'Pai de' },
+  { value: 'Mãe', label: 'Mãe de' },
+  { value: 'Irmão', label: 'Irmão de' },
+  { value: 'Irmã', label: 'Irmã de' },
+  { value: 'Avô', label: 'Avô de' },
+  { value: 'Avó', label: 'Avó de' },
+  { value: 'Tio', label: 'Tio de' },
+  { value: 'Tia', label: 'Tia de' },
+];
 
 interface PersonInspectorDrawerProps {
   tree: FamilyTree;
@@ -14,6 +34,7 @@ interface PersonInspectorDrawerProps {
   onSetRoot: (personId: string) => void;
   onQuickAddRelative: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
+  onAddRelation: (fromId: string, toId: string, relationType: UserRelationInput) => void;
   onDeleteRelation: (relationId: string) => void;
 }
 
@@ -28,17 +49,27 @@ export function PersonInspectorDrawer({
   onSetRoot,
   onQuickAddRelative,
   onSelectPerson,
+  onAddRelation,
   onDeleteRelation,
 }: PersonInspectorDrawerProps) {
   const [form, setForm] = useState<PersonNode>(person);
+  const [fullNameInput, setFullNameInput] = useState<string>(fullName(person));
   const [compareTargetId, setCompareTargetId] = useState<string>('');
+  const [linkTargetId, setLinkTargetId] = useState<string>('');
+  const [linkType, setLinkType] = useState<UserRelationInput>('Esposa');
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     setForm(person);
+    setFullNameInput(fullName(person));
     setImgError(false);
     const other = tree.persons.find((p) => p.id !== person.id);
     setCompareTargetId((prev) =>
+      prev && prev !== person.id && tree.persons.some((p) => p.id === prev)
+        ? prev
+        : other?.id ?? ''
+    );
+    setLinkTargetId((prev) =>
       prev && prev !== person.id && tree.persons.some((p) => p.id === prev)
         ? prev
         : other?.id ?? ''
@@ -77,9 +108,23 @@ export function PersonInspectorDrawer({
     setForm(next);
   };
 
+  const buildMergedPerson = (base: PersonNode): PersonNode | null => {
+    const parsed = splitFullName(fullNameInput);
+    if (!parsed.firstName || !base.createdBy?.trim()) return null;
+    return {
+      ...base,
+      firstName: parsed.firstName,
+      lastName: parsed.lastName,
+      createdBy: base.createdBy.trim(),
+    };
+  };
+
   const handleCommit = () => {
     if (!canEdit) return;
-    onSave(form);
+    const merged = buildMergedPerson(form);
+    if (!merged) return;
+    setForm(merged);
+    onSave(merged);
   };
 
   const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -98,15 +143,30 @@ export function PersonInspectorDrawer({
         if (ctx) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const compressed = canvas.toDataURL('image/jpeg', 0.82);
-          const next = { ...form, photoUrl: compressed };
-          setForm(next);
+          const nextBase = { ...form, photoUrl: compressed };
+          const merged = buildMergedPerson(nextBase) ?? nextBase;
+          setForm(merged);
           setImgError(false);
-          onSave(next);
+          if (merged.firstName.trim() && merged.createdBy?.trim()) {
+            onSave(merged);
+          }
         }
       };
       img.src = reader.result as string;
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleRemovePhoto = () => {
+    if (!canEdit) return;
+    const nextBase = { ...form, photoUrl: '' };
+    const merged = buildMergedPerson(nextBase) ?? nextBase;
+    setForm(merged);
+    setImgError(false);
+    if (merged.firstName.trim() && merged.createdBy?.trim()) {
+      onSave(merged);
+    }
   };
 
   const isRoot = tree.rootPersonId === person.id;
@@ -122,10 +182,11 @@ export function PersonInspectorDrawer({
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
         <div className="min-w-0">
           <h2 className="truncate font-display text-lg font-semibold text-slate-900">
-            {fullName(form) || 'Detalhes da Pessoa'}
+            {fullNameInput.trim() || 'Detalhes da Pessoa'}
           </h2>
           <p className="text-xs text-slate-500">
             {isRoot ? 'Pessoa Raiz da Árvore' : 'Perfil Genealógico'}
+            {form.createdBy ? ` · Adicionado por ${form.createdBy}` : ''}
           </p>
         </div>
         <button
@@ -146,15 +207,17 @@ export function PersonInspectorDrawer({
             {form.photoUrl && !imgError ? (
               <img
                 src={form.photoUrl}
-                alt={fullName(form)}
+                alt={fullNameInput || fullName(form)}
                 referrerPolicy="no-referrer"
                 onError={() => setImgError(true)}
                 className="h-full w-full object-cover"
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center bg-teal-50 text-lg font-semibold text-teal-900">
-                {form.firstName.charAt(0)}
-                {form.lastName.charAt(0)}
+                {(() => {
+                  const p = splitFullName(fullNameInput);
+                  return `${p.firstName.charAt(0).toUpperCase() || '?'}${p.lastName.charAt(0).toUpperCase() || ''}`;
+                })()}
               </div>
             )}
           </div>
@@ -162,7 +225,7 @@ export function PersonInspectorDrawer({
             {canEdit && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 min-h-[36px]">
                 <Upload className="h-3.5 w-3.5" />
-                Carregar Foto
+                {form.photoUrl ? 'Alterar Foto' : 'Carregar Foto'}
                 <input
                   type="file"
                   accept="image/*"
@@ -170,6 +233,16 @@ export function PersonInspectorDrawer({
                   className="hidden"
                 />
               </label>
+            )}
+            {canEdit && form.photoUrl && (
+              <button
+                type="button"
+                onClick={handleRemovePhoto}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50/70 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-100/70 min-h-[36px]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Remover Foto
+              </button>
             )}
             {canEdit && !isRoot && (
               <button
@@ -184,30 +257,21 @@ export function PersonInspectorDrawer({
           </div>
         </div>
 
-        {/* Form Fields (All 9 requested fields + Gender) */}
+        {/* Form Fields (Nome completo + requested fields + Gender) */}
         <div className="grid grid-cols-2 gap-3">
-          <div>
+          <div className="col-span-2">
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
-              Nome
+              Nome completo
             </label>
             <input
               type="text"
               disabled={!canEdit}
-              value={form.firstName}
-              onChange={(e) => handleFieldChange('firstName', e.target.value)}
-              onBlur={handleCommit}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">
-              Sobrenome
-            </label>
-            <input
-              type="text"
-              disabled={!canEdit}
-              value={form.lastName}
-              onChange={(e) => handleFieldChange('lastName', e.target.value)}
+              value={fullNameInput}
+              placeholder="Ex: Manuel Kissukidi"
+              onFocus={(e) => {
+                if (e.target.value.trim() === 'Nova Pessoa') e.target.select();
+              }}
+              onChange={(e) => setFullNameInput(e.target.value)}
               onBlur={handleCommit}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50"
             />
@@ -291,9 +355,12 @@ export function PersonInspectorDrawer({
               value={form.gender}
               onChange={(e) => {
                 const g = e.target.value as Gender;
-                const next = { ...form, gender: g };
-                setForm(next);
-                onSave(next);
+                const nextBase = { ...form, gender: g };
+                const merged = buildMergedPerson(nextBase) ?? nextBase;
+                setForm(merged);
+                if (merged.firstName.trim() && merged.createdBy?.trim()) {
+                  onSave(merged);
+                }
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50"
             >
@@ -333,11 +400,33 @@ export function PersonInspectorDrawer({
           />
         </div>
 
+        <div>
+          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+            Adicionado por *
+          </label>
+          <input
+            type="text"
+            required
+            disabled={!canEdit}
+            value={form.createdBy ?? ''}
+            onChange={(e) => handleFieldChange('createdBy', e.target.value)}
+            onBlur={handleCommit}
+            placeholder="Nome obrigatório de quem adicionou"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50"
+          />
+          {canEdit && !form.createdBy?.trim() && (
+            <p className="mt-1 text-[11px] text-red-600">
+              Campo obrigatório: indica quem adicionou esta pessoa.
+            </p>
+          )}
+        </div>
+
         {canEdit && (
           <button
             type="button"
+            disabled={!fullNameInput.trim() || !form.createdBy?.trim()}
             onClick={handleCommit}
-            className="w-full rounded-xl bg-slate-900 py-2.5 text-xs font-medium text-white hover:bg-slate-800 transition-colors"
+            className="w-full rounded-xl bg-slate-900 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 transition-colors"
           >
             Guardar Alterações
           </button>
@@ -391,10 +480,56 @@ export function PersonInspectorDrawer({
                 className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800"
               >
                 <UserPlus className="h-3.5 w-3.5" />
-                Ligar Familiar
+                Novo Familiar
               </button>
             )}
           </div>
+
+          {canEdit && tree.persons.length > 1 && (
+            <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+              <p className="text-[11px] font-medium text-slate-600">
+                Ligar {splitFullName(fullNameInput).firstName || form.firstName} a alguém existente:
+              </p>
+              <div className="flex gap-1.5">
+                <select
+                  value={linkType}
+                  onChange={(e) => setLinkType(e.target.value as UserRelationInput)}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                >
+                  {QUICK_RELATIONS.map((qr) => (
+                    <option key={qr.value} value={qr.value}>
+                      {qr.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={linkTargetId}
+                  onChange={(e) => setLinkTargetId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                >
+                  {tree.persons
+                    .filter((p) => p.id !== person.id)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {fullName(p)}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (linkTargetId) {
+                      onAddRelation(person.id, linkTargetId, linkType);
+                    }
+                  }}
+                  className="shrink-0 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+                >
+                  Ligar
+                </button>
+              </div>
+            </div>
+          )}
+
           {directRelations.length === 0 ? (
             <p className="text-xs text-slate-400">
               Sem ligações ainda. Arrasta um ponto de ligação no cartão ou clica em Ligar Familiar.

@@ -6,7 +6,12 @@ import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createSeedFamilyTree } from './src/shared/seedTree.ts';
-import { computeKinship, findPersonByMention, fullName } from './src/shared/kinship.ts';
+import {
+  computeKinship,
+  findPersonByMention,
+  fullName,
+  splitFullName,
+} from './src/shared/kinship.ts';
 import type {
   ChatMessage,
   FamilyTree,
@@ -111,12 +116,26 @@ app.get('/api/trees/:id', (req, res) => {
 });
 
 app.post('/api/trees', (req, res) => {
-  const { title, rootLabel, founderFirstName, founderLastName } = req.body as {
+  const {
+    title,
+    rootLabel,
+    founderFullName,
+    founderFirstName,
+    founderLastName,
+    createdBy,
+  } = req.body as {
     title?: string;
     rootLabel?: string;
+    founderFullName?: string;
     founderFirstName?: string;
     founderLastName?: string;
+    createdBy?: string;
   };
+  if (!createdBy?.trim()) {
+    res.status(400).json({ error: 'O nome de quem criou a raiz é obrigatório.' });
+    return;
+  }
+  const creatorName = createdBy.trim().slice(0, 64);
   const slugBase = (title || 'arvore-familiar')
     .toLowerCase()
     .normalize('NFD')
@@ -126,14 +145,21 @@ app.post('/api/trees', (req, res) => {
     .slice(0, 32);
   const newId = `${slugBase || 'arvore'}-${Math.random().toString(36).slice(2, 6)}`;
   const founderId = `p-${Date.now().toString(36)}`;
-  const firstName = founderFirstName?.trim() || 'Fundador';
-  const lastName = founderLastName?.trim() || '';
+  const parsedName = founderFullName?.trim()
+    ? splitFullName(founderFullName)
+    : {
+        firstName: founderFirstName?.trim() || 'Fundador',
+        lastName: founderLastName?.trim() || '',
+      };
+  const firstName = parsedName.firstName || 'Fundador';
+  const lastName = parsedName.lastName;
 
   const newTree: FamilyTree = {
     id: newId,
     title: title?.trim() || 'Nova Árvore Genealógica',
     rootLabel: rootLabel?.trim() || `${firstName} ${lastName}`.trim(),
     rootPersonId: founderId,
+    rootCreatedBy: creatorName,
     publicRole: 'editor',
     updatedAt: Date.now(),
     persons: [
@@ -149,6 +175,7 @@ app.post('/api/trees', (req, res) => {
         photoUrl: '',
         occupation: 'Raiz da Árvore',
         notes: 'Adiciona familiares arrastando a partir das ligações deste cartão.',
+        createdBy: creatorName,
         x: 240,
         y: 140,
       },
@@ -159,7 +186,7 @@ app.post('/api/trees', (req, res) => {
         id: `m-${Date.now()}`,
         senderName: 'Assistente Genealógico',
         senderType: 'ai',
-        text: `Árvore "${title?.trim() || 'Nova Árvore Genealógica'}" criada! Partilha o link para que qualquer pessoa possa colaborar em tempo real.`,
+        text: `Árvore "${title?.trim() || 'Nova Árvore Genealógica'}" criada por ${creatorName}! Partilha o link para que qualquer pessoa possa colaborar em tempo real.`,
         timestamp: Date.now(),
       },
     ],
@@ -536,15 +563,24 @@ wss.on('connection', (ws) => {
 
     switch (msg.type) {
       case 'person:upsert': {
-        const idx = tree.persons.findIndex((p) => p.id === msg.person.id);
+        const cleanCreator = msg.person.createdBy?.trim();
+        if (!cleanCreator) {
+          sendWs(ws, {
+            type: 'error',
+            message: 'O nome de quem adicionou a pessoa é obrigatório.',
+          });
+          return;
+        }
+        const safePerson = { ...msg.person, createdBy: cleanCreator };
+        const idx = tree.persons.findIndex((p) => p.id === safePerson.id);
         if (idx >= 0) {
-          tree.persons[idx] = msg.person;
+          tree.persons[idx] = safePerson;
         } else {
-          tree.persons.push(msg.person);
+          tree.persons.push(safePerson);
         }
         tree.updatedAt = Date.now();
         saveTreesToDisk();
-        broadcastToRoom(tree.id, { type: 'person:upsert', person: msg.person }, ws);
+        broadcastToRoom(tree.id, { type: 'person:upsert', person: safePerson }, ws);
         break;
       }
       case 'person:move': {
@@ -603,6 +639,9 @@ wss.on('connection', (ws) => {
         if (msg.patch.title !== undefined) tree.title = msg.patch.title;
         if (msg.patch.rootLabel !== undefined) tree.rootLabel = msg.patch.rootLabel;
         if (msg.patch.rootPersonId !== undefined) tree.rootPersonId = msg.patch.rootPersonId;
+        if (msg.patch.rootCreatedBy !== undefined && msg.patch.rootCreatedBy.trim()) {
+          tree.rootCreatedBy = msg.patch.rootCreatedBy.trim();
+        }
         if (msg.patch.publicRole !== undefined && meta.role === 'admin') {
           tree.publicRole = msg.patch.publicRole;
         }

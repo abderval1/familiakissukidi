@@ -11,7 +11,12 @@ import {
 import { TimelineView } from './components/TimelineView.tsx';
 import { TreeCanvas } from './components/TreeCanvas.tsx';
 import { useCollaborativeTree } from './hooks/useCollaborativeTree.ts';
+import {
+  createLocalTreeRecord,
+  saveLocalTree,
+} from './shared/localTreeStore.ts';
 import type {
+  FamilyTree,
   PersonNode,
   TreeLayoutMode,
   TreeRole,
@@ -41,9 +46,11 @@ export default function App() {
     error,
     aiThinking,
     userName,
+    hasExplicitName,
     effectiveRole,
     setUserName,
     upsertPerson,
+    createPersonWithRelation,
     movePerson,
     deletePerson,
     addRelation,
@@ -80,40 +87,84 @@ export default function App() {
       connectToId: string | null,
       relationType: UserRelationInput
     ) => {
-      upsertPerson(newPerson);
-      if (connectToId) {
-        // Defer relation slightly in React state by ensuring person exists first
-        window.setTimeout(() => {
-          addRelation(newPerson.id, connectToId, relationType);
-        }, 30);
-      }
+      createPersonWithRelation(newPerson, connectToId, relationType);
       setSelectedPersonId(newPerson.id);
     },
-    [addRelation, upsertPerson]
+    [createPersonWithRelation]
+  );
+
+  const handleQuickCreateNode = useCallback(
+    (anchorPersonId: string) => {
+      if (!tree || !canEdit) return;
+      const anchor = tree.persons.find((p) => p.id === anchorPersonId);
+      if (!anchor) return;
+
+      const existingChildrenCount = tree.relations.filter(
+        (r) => r.sourceId === anchor.id && r.kind === 'parent_of'
+      ).length;
+      const xOffset = (existingChildrenCount % 3 - 1) * 180;
+
+      const draftPerson: PersonNode = {
+        id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        firstName: 'Nova Pessoa',
+        lastName: '',
+        gender: 'M',
+        birthDate: '',
+        deathDate: '',
+        city: anchor.city,
+        country: anchor.country,
+        photoUrl: '',
+        occupation: '',
+        notes: '',
+        createdBy: userName,
+        x: anchor.x + xOffset,
+        y: anchor.y + 200,
+      };
+
+      createPersonWithRelation(draftPerson, anchor.id, 'Filho');
+      setSelectedPersonId(draftPerson.id);
+    },
+    [canEdit, createPersonWithRelation, tree, userName]
   );
 
   const handleCreateNewTree = useCallback(
     async (data: {
       title: string;
       rootLabel: string;
-      founderFirstName: string;
-      founderLastName: string;
+      founderFullName: string;
+      createdBy: string;
     }) => {
-      const res = await fetch('/api/trees', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (!res.ok) return;
-      const created = (await res.json()) as { id: string };
-      const nextUrl = `/?tree=${encodeURIComponent(created.id)}&role=admin`;
+      setUserName(data.createdBy);
+      let createdId: string | null = null;
+      try {
+        const res = await fetch('/api/trees', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const created = (await res.json()) as FamilyTree;
+          saveLocalTree(created);
+          createdId = created.id;
+        }
+      } catch {
+        // Fallback handled below
+      }
+
+      if (!createdId) {
+        const localCreated = createLocalTreeRecord(data);
+        createdId = localCreated.id;
+      }
+
+      const nextUrl = `/?tree=${encodeURIComponent(createdId)}&role=admin`;
       window.history.pushState({}, '', nextUrl);
       setRoleOverride('admin');
-      setTreeId(created.id);
+      setTreeId(createdId);
       setSelectedPersonId(null);
       setActiveView('canvas');
     },
-    []
+    [setUserName]
   );
 
   return (
@@ -256,6 +307,7 @@ export default function App() {
                 onApplyLayout={applyLayout}
                 onChangeLayoutMode={setLayoutMode}
                 onOpenAddModal={(anchorId) => setAddModalAnchorId(anchorId)}
+                onQuickCreateNode={handleQuickCreateNode}
                 onOpenRootModal={() => setRootModalOpen(true)}
                 onClearAiHighlight={() => setAiHighlightIds([])}
               />
@@ -288,6 +340,7 @@ export default function App() {
                 }}
                 onQuickAddRelative={(personId) => setAddModalAnchorId(personId)}
                 onSelectPerson={(id) => setSelectedPersonId(id)}
+                onAddRelation={addRelation}
                 onDeleteRelation={deleteRelation}
               />
             )}
@@ -317,6 +370,8 @@ export default function App() {
               <AddPersonModal
                 tree={tree}
                 anchorPersonId={addModalAnchorId}
+                defaultCreatorName={hasExplicitName ? userName : ''}
+                onSaveCreatorName={setUserName}
                 onClose={() => setAddModalAnchorId(undefined)}
                 onCreate={handleCreatePerson}
               />
@@ -349,6 +404,7 @@ export default function App() {
         {/* New Tree Modal */}
         {newTreeModalOpen && (
           <NewTreeModal
+            defaultCreatorName={hasExplicitName ? userName : ''}
             onCreateTree={handleCreateNewTree}
             onClose={() => setNewTreeModalOpen(false)}
           />

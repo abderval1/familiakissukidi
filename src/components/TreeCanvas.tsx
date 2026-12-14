@@ -76,6 +76,7 @@ interface TreeCanvasProps {
   onApplyLayout: (mode: TreeLayoutMode) => void;
   onChangeLayoutMode: (mode: TreeLayoutMode) => void;
   onOpenAddModal: (anchorPersonId: string | null) => void;
+  onQuickCreateNode: (anchorPersonId: string) => void;
   onOpenRootModal: () => void;
   onClearAiHighlight: () => void;
 }
@@ -93,6 +94,7 @@ function TreeCanvasInner({
   onApplyLayout,
   onChangeLayoutMode,
   onOpenAddModal,
+  onQuickCreateNode,
   onOpenRootModal,
   onClearAiHighlight,
 }: TreeCanvasProps) {
@@ -188,14 +190,14 @@ function TreeCanvasInner({
           isSelected: person.id === selectedPersonId,
           highlight,
           canEdit,
-          onQuickAdd: (id: string) => onOpenAddModal(id),
+          onQuickAdd: (id: string) => onQuickCreateNode(id),
         },
       };
     });
   }, [
     aiHighlightIds,
     canEdit,
-    onOpenAddModal,
+    onQuickCreateNode,
     searchFocusInfo,
     selectedPersonId,
     tree.persons,

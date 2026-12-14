@@ -37,6 +37,7 @@ export interface PersonNode {
   photoUrl: string;
   occupation: string;
   notes: string;
+  createdBy: string;
   x: number;
   y: number;
 }
@@ -89,6 +90,7 @@ export interface FamilyTree {
   title: string;
   rootLabel: string;
   rootPersonId: string | null;
+  rootCreatedBy: string;
   publicRole: TreeRole;
   persons: PersonNode[];
   relations: FamilyRelation[];
@@ -133,7 +135,9 @@ export type WsClientMessage =
   | {
       type: 'tree:meta';
       treeId: string;
-      patch: Partial<Pick<FamilyTree, 'title' | 'rootLabel' | 'rootPersonId' | 'publicRole'>>;
+      patch: Partial<
+        Pick<FamilyTree, 'title' | 'rootLabel' | 'rootPersonId' | 'rootCreatedBy' | 'publicRole'>
+      >;
     }
   | { type: 'layout:batch'; treeId: string; positions: Array<{ id: string; x: number; y: number }> }
   | { type: 'chat:post'; treeId: string; message: ChatMessage }
@@ -154,7 +158,9 @@ export type WsServerMessage =
   | { type: 'relation:delete'; relationId: string }
   | {
       type: 'tree:meta';
-      patch: Partial<Pick<FamilyTree, 'title' | 'rootLabel' | 'rootPersonId' | 'publicRole'>>;
+      patch: Partial<
+        Pick<FamilyTree, 'title' | 'rootLabel' | 'rootPersonId' | 'rootCreatedBy' | 'publicRole'>
+      >;
     }
   | { type: 'layout:batch'; positions: Array<{ id: string; x: number; y: number }> }
   | { type: 'chat:post'; message: ChatMessage }
