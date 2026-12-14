@@ -4,6 +4,7 @@ import { fullName, splitFullName } from '../shared/kinship.ts';
 import type {
   FamilyTree,
   Gender,
+  LifeStatus,
   PersonNode,
   UserRelationInput,
 } from '../shared/types.ts';
@@ -114,7 +115,9 @@ export function AddPersonModal({
 
   const [fullNameInput, setFullNameInput] = useState('');
   const [gender, setGender] = useState<Gender>('M');
+  const [lifeStatus, setLifeStatus] = useState<LifeStatus>('alive');
   const [birthDate, setBirthDate] = useState('');
+  const [deathDate, setDeathDate] = useState('');
   const [city, setCity] = useState(anchor?.city ?? '');
   const [country, setCountry] = useState(anchor?.country ?? '');
   const [occupation, setOccupation] = useState('');
@@ -203,7 +206,8 @@ export function AddPersonModal({
       lastName: parsedName.lastName,
       gender,
       birthDate: birthDate.trim(),
-      deathDate: '',
+      deathDate: lifeStatus === 'deceased' ? deathDate.trim() : '',
+      lifeStatus,
       city: city.trim(),
       country: country.trim(),
       photoUrl: photoUrl.trim(),
@@ -219,7 +223,9 @@ export function AddPersonModal({
     if (keepOpen) {
       setAddedCount((c) => c + 1);
       setFullNameInput('');
+      setLifeStatus('alive');
       setBirthDate('');
+      setDeathDate('');
       setOccupation('');
       setNotes('');
       setPhotoUrl('');
@@ -398,6 +404,52 @@ export function AddPersonModal({
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
+              Estado
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    value: 'alive',
+                    label: 'Em vida',
+                    activeClass: 'border-emerald-600 bg-emerald-50 text-emerald-900',
+                  },
+                  {
+                    value: 'deceased',
+                    label: 'Falecida',
+                    activeClass: 'border-slate-500 bg-slate-200 text-slate-900',
+                  },
+                  {
+                    value: 'missing',
+                    label: 'Desaparecida',
+                    activeClass: 'border-amber-500 bg-amber-50 text-amber-900',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = lifeStatus === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setLifeStatus(opt.value);
+                      if (opt.value !== 'deceased') setDeathDate('');
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      active
+                        ? opt.activeClass
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -425,7 +477,37 @@ export function AddPersonModal({
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-teal-700 focus:outline-none"
               />
             </div>
-            <div className="col-span-2 sm:col-span-1">
+            {lifeStatus === 'deceased' ? (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Data falecimento
+                </label>
+                <input
+                  type="text"
+                  value={deathDate}
+                  onChange={(e) => setDeathDate(e.target.value)}
+                  placeholder="Ex: 2018"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+            ) : (
+              <div className="col-span-2 sm:col-span-1">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Ocupação
+                </label>
+                <input
+                  type="text"
+                  value={occupation}
+                  onChange={(e) => setOccupation(e.target.value)}
+                  placeholder="Ex: Médica"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          {lifeStatus === 'deceased' && (
+            <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Ocupação
               </label>
@@ -433,11 +515,11 @@ export function AddPersonModal({
                 type="text"
                 value={occupation}
                 onChange={(e) => setOccupation(e.target.value)}
-                placeholder="Ex: Médica"
+                placeholder="Ex: Professor"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
               />
             </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>

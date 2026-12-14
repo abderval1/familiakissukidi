@@ -1,7 +1,12 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Calendar, MessageSquare, Network, Share2, UserPlus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, MapPin, MessageSquare, Network, Share2, UserPlus } from 'lucide-react';
 import { AddPersonModal } from './components/AddPersonModal.tsx';
 import { FamilyChatPanel } from './components/FamilyChatPanel.tsx';
+import { FamilyMapView } from './components/FamilyMapView.tsx';
+import {
+  GenealogyToolsModal,
+  type GenealogyToolTab,
+} from './components/GenealogyToolsModal.tsx';
 import { PersonInspectorDrawer } from './components/PersonInspectorDrawer.tsx';
 import {
   NewTreeModal,
@@ -16,6 +21,7 @@ import {
   saveLocalTree,
 } from './shared/localTreeStore.ts';
 import type {
+  AnimatedPathStep,
   FamilyTree,
   PersonNode,
   TreeLayoutMode,
@@ -23,7 +29,11 @@ import type {
   UserRelationInput,
 } from './shared/types.ts';
 
-function readUrlParams(): { treeId: string; roleOverride: TreeRole | null } {
+function readUrlParams(): {
+  treeId: string;
+  roleOverride: TreeRole | null;
+  invitePersonId: string | null;
+} {
   const params = new URLSearchParams(window.location.search);
   const treeId = params.get('tree')?.trim() || 'familia-kissukidi';
   const roleParam = params.get('role');
@@ -31,7 +41,8 @@ function readUrlParams(): { treeId: string; roleOverride: TreeRole | null } {
     roleParam === 'viewer' || roleParam === 'editor' || roleParam === 'admin'
       ? roleParam
       : null;
-  return { treeId, roleOverride };
+  const invitePersonId = params.get('person')?.trim() || null;
+  return { treeId, roleOverride, invitePersonId };
 }
 
 export default function App() {
@@ -42,15 +53,22 @@ export default function App() {
   const {
     tree,
     presence,
+    isOnline,
+    syncingMessages,
     loading,
     error,
     aiThinking,
     userName,
+    userPhone,
     hasExplicitName,
     effectiveRole,
     setUserName,
+    updateUserProfile,
+    pullMissedMessages,
     upsertPerson,
     createPersonWithRelation,
+    addPersonComment,
+    addPersonMedia,
     movePerson,
     deletePerson,
     addRelation,
@@ -58,12 +76,15 @@ export default function App() {
     updateTreeMeta,
     applyLayout,
     sendChatMessage,
+    sendPrivateMessage,
     resolveProposedAction,
+    importParsedBranch,
   } = useCollaborativeTree(treeId, roleOverride);
 
-  const [activeView, setActiveView] = useState<'canvas' | 'timeline'>('canvas');
+  const [activeView, setActiveView] = useState<'canvas' | 'timeline' | 'map'>('canvas');
   const [layoutMode, setLayoutMode] = useState<TreeLayoutMode>('vertical');
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+  const [referencePersonId, setReferencePersonId] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [addModalAnchorId, setAddModalAnchorId] = useState<string | null | undefined>(
     undefined
@@ -71,7 +92,20 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [rootModalOpen, setRootModalOpen] = useState(false);
   const [newTreeModalOpen, setNewTreeModalOpen] = useState(false);
+  const [toolsModalTab, setToolsModalTab] = useState<GenealogyToolTab | null>(null);
   const [aiHighlightIds, setAiHighlightIds] = useState<string[]>([]);
+  const [animatedPath, setAnimatedPath] = useState<AnimatedPathStep[] | null>(null);
+
+  const appliedInviteRef = useRef(false);
+  useEffect(() => {
+    if (appliedInviteRef.current || !tree || !initial.invitePersonId) return;
+    const found = tree.persons.find((p) => p.id === initial.invitePersonId);
+    if (found) {
+      appliedInviteRef.current = true;
+      setSelectedPersonId(found.id);
+      setReferencePersonId(found.id);
+    }
+  }, [initial.invitePersonId, tree]);
 
   const canEdit = effectiveRole === 'editor' || effectiveRole === 'admin';
   const canDelete = effectiveRole === 'editor' || effectiveRole === 'admin';
@@ -127,6 +161,24 @@ export default function App() {
     [canEdit, createPersonWithRelation, tree, userName]
   );
 
+  const handleAttachPhotoToPersons = useCallback(
+    (personIds: string[], photoDataUrl: string, title: string) => {
+      if (!tree || !canEdit) return;
+      for (const id of personIds) {
+        addPersonMedia(id, {
+          type: 'photo',
+          title: title || 'Fotografia de família',
+          url: photoDataUrl,
+        });
+        const existing = tree.persons.find((p) => p.id === id);
+        if (existing && !existing.photoUrl) {
+          upsertPerson({ ...existing, photoUrl: photoDataUrl });
+        }
+      }
+    },
+    [addPersonMedia, canEdit, tree, upsertPerson]
+  );
+
   const handleCreateNewTree = useCallback(
     async (data: {
       title: string;
@@ -162,6 +214,7 @@ export default function App() {
       setRoleOverride('admin');
       setTreeId(createdId);
       setSelectedPersonId(null);
+      setReferencePersonId(null);
       setActiveView('canvas');
     },
     [setUserName]
@@ -170,7 +223,7 @@ export default function App() {
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
       {/* 3-Zone Top Navigation Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-4 sm:px-6 z-30">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-6 border-b border-slate-200 bg-white px-4 sm:px-6 z-30">
         {/* Zone 1: Single-element Brand Wordmark */}
         <a
           href="/"
@@ -205,6 +258,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveView('map')}
+            className={`py-1 whitespace-nowrap shrink-0 transition-colors ${
+              activeView === 'map'
+                ? 'text-slate-900 border-b-2 border-teal-700'
+                : 'hover:text-slate-900'
+            }`}
+          >
+            Mapa
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setChatOpen((v) => !v);
               if (selectedPersonId) setSelectedPersonId(null);
@@ -230,8 +294,12 @@ export default function App() {
         <div className="flex items-center gap-3 shrink-0">
           {presence.length > 0 && (
             <div
-              className="hidden sm:flex items-center -space-x-1.5"
-              title={presence.map((u) => u.name).join(', ')}
+              className="hidden sm:flex items-center -space-x-1.5 cursor-pointer"
+              onClick={() => {
+                setChatOpen(true);
+                setSelectedPersonId(null);
+              }}
+              title={`Online agora: ${presence.map((u) => u.name).join(', ')}`}
             >
               {presence.slice(0, 4).map((u) => (
                 <span
@@ -296,7 +364,9 @@ export default function App() {
                 layoutMode={layoutMode}
                 canEdit={canEdit}
                 selectedPersonId={selectedPersonId}
+                referencePersonId={referencePersonId}
                 aiHighlightIds={aiHighlightIds}
+                animatedPath={animatedPath}
                 onSelectPerson={(id) => {
                   setSelectedPersonId(id);
                   if (id && chatOpen) setChatOpen(false);
@@ -309,10 +379,20 @@ export default function App() {
                 onOpenAddModal={(anchorId) => setAddModalAnchorId(anchorId)}
                 onQuickCreateNode={handleQuickCreateNode}
                 onOpenRootModal={() => setRootModalOpen(true)}
+                onOpenTools={(tab) => setToolsModalTab(tab ?? 'audit')}
                 onClearAiHighlight={() => setAiHighlightIds([])}
+                onStopAnimation={() => setAnimatedPath(null)}
+              />
+            ) : activeView === 'timeline' ? (
+              <TimelineView
+                tree={tree}
+                onSelectPerson={(id) => {
+                  setSelectedPersonId(id);
+                  setActiveView('canvas');
+                }}
               />
             ) : (
-              <TimelineView
+              <FamilyMapView
                 tree={tree}
                 onSelectPerson={(id) => {
                   setSelectedPersonId(id);
@@ -326,6 +406,7 @@ export default function App() {
               <PersonInspectorDrawer
                 tree={tree}
                 person={selectedPerson}
+                referencePersonId={referencePersonId}
                 canEdit={canEdit}
                 canDelete={canDelete}
                 onClose={() => setSelectedPersonId(null)}
@@ -335,25 +416,44 @@ export default function App() {
                   const p = tree.persons.find((item) => item.id === personId);
                   updateTreeMeta({
                     rootPersonId: personId,
-                    rootLabel: p ? `${p.firstName} ${p.lastName}`.trim() : tree.rootLabel,
+                    rootLabel: p
+                      ? `${p.firstName} ${p.lastName}`.trim()
+                      : tree.rootLabel,
                   });
                 }}
+                onSetReferencePerson={(id) => setReferencePersonId(id)}
                 onQuickAddRelative={(personId) => setAddModalAnchorId(personId)}
                 onSelectPerson={(id) => setSelectedPersonId(id)}
                 onAddRelation={addRelation}
                 onDeleteRelation={deleteRelation}
+                onAddComment={addPersonComment}
+                onAddMedia={addPersonMedia}
+                onAnimatePath={(steps) => {
+                  setAnimatedPath(steps);
+                  setActiveView('canvas');
+                  if (window.innerWidth < 640) {
+                    setSelectedPersonId(null);
+                  }
+                }}
               />
             )}
 
-            {/* WhatsApp-style Real-Time Family & AI Chat */}
+            {/* WhatsApp-style Real-Time Public, Private & AI Chat */}
             {chatOpen && (
               <FamilyChatPanel
                 tree={tree}
                 userName={userName}
+                userPhone={userPhone}
+                presence={presence}
+                isOnline={isOnline}
+                syncingMessages={syncingMessages}
                 aiThinking={aiThinking}
                 canEdit={canEdit}
                 onClose={() => setChatOpen(false)}
+                onUpdateProfile={updateUserProfile}
+                onPullOffline={pullMissedMessages}
                 onSendMessage={sendChatMessage}
+                onSendPrivateMessage={sendPrivateMessage}
                 onResolveProposedAction={resolveProposedAction}
                 onHighlightPersons={(ids) => {
                   setAiHighlightIds(ids);
@@ -362,6 +462,38 @@ export default function App() {
                     setChatOpen(false);
                   }
                 }}
+                onAnimatePath={(steps) => {
+                  setAnimatedPath(steps);
+                  setActiveView('canvas');
+                  if (window.innerWidth < 640) {
+                    setChatOpen(false);
+                  }
+                }}
+                onOpenWhatsAppImport={() => setToolsModalTab('whatsapp')}
+              />
+            )}
+
+            {/* Genealogy Tools Modal (Audit, Discover, WhatsApp Import, Photo AI, Story) */}
+            {toolsModalTab && (
+              <GenealogyToolsModal
+                tree={tree}
+                initialTab={toolsModalTab}
+                canEdit={canEdit}
+                userName={userName}
+                onClose={() => setToolsModalTab(null)}
+                onSelectPerson={(id) => {
+                  setSelectedPersonId(id);
+                  setActiveView('canvas');
+                  setToolsModalTab(null);
+                }}
+                onHighlightPersons={(ids) => {
+                  setAiHighlightIds(ids);
+                  setActiveView('canvas');
+                  setToolsModalTab(null);
+                }}
+                onAddRelation={addRelation}
+                onImportParsedBranch={importParsedBranch}
+                onAttachPhotoToPersons={handleAttachPhotoToPersons}
               />
             )}
 
@@ -411,10 +543,10 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Thumb-Zone Bar (<= 15% sticky height cap) */}
+      {/* Mobile Bottom Thumb-Zone Bar */}
       <nav
         aria-label="Navegação móvel"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 h-15 border-t border-slate-200 bg-white/95 backdrop-blur-md"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 h-15 border-t border-slate-200 bg-white/95 backdrop-blur-md"
       >
         <button
           type="button"
@@ -447,6 +579,20 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            setActiveView('map');
+            setChatOpen(false);
+          }}
+          className={`flex flex-col items-center justify-center min-h-[44px] ${
+            activeView === 'map' && !chatOpen ? 'text-teal-700' : 'text-slate-500'
+          }`}
+        >
+          <MapPin className="h-5 w-5" />
+          <span className="mt-0.5 text-[10px] font-medium">Mapa</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             setChatOpen((v) => !v);
             setSelectedPersonId(null);
           }}
@@ -455,7 +601,7 @@ export default function App() {
           }`}
         >
           <MessageSquare className="h-5 w-5" />
-          <span className="mt-0.5 text-[10px] font-medium">Chat IA</span>
+          <span className="mt-0.5 text-[10px] font-medium">Chat</span>
         </button>
 
         <button

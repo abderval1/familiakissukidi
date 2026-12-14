@@ -3,12 +3,25 @@ import {
   findPathToRoot,
   findPersonByMention,
   fullName,
+  getDescendantIds,
+  resolveLifeStatus,
   splitFullName,
 } from './kinship.ts';
 import { createSeedFamilyTree } from './seedTree.ts';
-import type { ChatMessage, FamilyTree, UserRelationInput } from './types.ts';
+import type {
+  ChatMessage,
+  FamilyTree,
+  PrivateChatMessage,
+  UserRelationInput,
+} from './types.ts';
 
 const STORAGE_KEY = 'kissukidi_trees_v1';
+const OUTBOX_KEY = 'kissukidi_offline_outbox_v1';
+
+export interface OfflineOutbox {
+  publicMessages: Array<{ treeId: string; message: ChatMessage }>;
+  privateMessages: Array<{ treeId: string; message: PrivateChatMessage }>;
+}
 
 function sanitizeTreeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'familia-kissukidi';
@@ -47,6 +60,28 @@ export function loadLocalTree(treeId: string): FamilyTree {
   const seeded = createSeedFamilyTree(cleanId);
   saveLocalTree(seeded);
   return seeded;
+}
+
+export function loadOfflineOutbox(): OfflineOutbox {
+  try {
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    if (!raw) return { publicMessages: [], privateMessages: [] };
+    const parsed = JSON.parse(raw) as OfflineOutbox;
+    return {
+      publicMessages: Array.isArray(parsed.publicMessages) ? parsed.publicMessages : [],
+      privateMessages: Array.isArray(parsed.privateMessages) ? parsed.privateMessages : [],
+    };
+  } catch {
+    return { publicMessages: [], privateMessages: [] };
+  }
+}
+
+export function saveOfflineOutbox(outbox: OfflineOutbox): void {
+  try {
+    localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
+  } catch {
+    // ignore storage failures
+  }
 }
 
 export function createLocalTreeRecord(data: {
@@ -103,6 +138,8 @@ export function createLocalTreeRecord(data: {
         createdBy: creatorName,
         x: 240,
         y: 140,
+        mediaItems: [],
+        comments: [],
       },
     ],
     relations: [],
@@ -115,6 +152,7 @@ export function createLocalTreeRecord(data: {
         timestamp: Date.now(),
       },
     ],
+    privateMessages: [],
   };
 
   saveLocalTree(newTree);
@@ -133,7 +171,9 @@ export function buildLocalAiChatReply(tree: FamilyTree, rawMessage: string): Cha
     new Map(mentionedPersons.map((p) => [p.id, p])).values()
   );
 
-  // Case 1: Two or more people mentioned -> deterministic graph kinship
+  const lower = rawMessage.toLowerCase();
+
+  // Case 1: Two or more people mentioned -> deterministic graph kinship + animated path
   if (uniqueMentioned.length >= 2) {
     const [pA, pB] = uniqueMentioned;
     const ab = computeKinship(tree, pA.id, pB.id);
@@ -146,11 +186,61 @@ export function buildLocalAiChatReply(tree: FamilyTree, rawMessage: string): Cha
         : `${ab.sentence} ${ab.explanation}`,
       timestamp: Date.now(),
       highlightPersonIds: ab.pathPersonIds,
+      animatedPath: ab.steps,
     };
   }
 
-  // Case 2: Check for "adiciona ...: Nome1, Nome2" pattern with 1 mentioned anchor person
-  const lower = rawMessage.toLowerCase();
+  // Case 2: "descendentes vivos de @X"
+  if (uniqueMentioned.length >= 1 && /descendentes/i.test(lower)) {
+    const target = uniqueMentioned[uniqueMentioned.length - 1];
+    const descIds = getDescendantIds(tree, target.id);
+    const livingOnly = /vivos/i.test(lower);
+    const matches = descIds
+      .map((id) => tree.persons.find((p) => p.id === id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+      .filter((p) => (!livingOnly ? true : resolveLifeStatus(p) === 'alive'));
+    return {
+      id: `ai-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      senderName: 'Assistente Genealógico',
+      senderType: 'ai',
+      text:
+        matches.length > 0
+          ? `Descendentes ${livingOnly ? 'vivos ' : ''}de ${fullName(target)}: ${matches.map((p) => fullName(p)).join(', ')}.`
+          : `Não foram encontrados descendentes ${livingOnly ? 'vivos ' : ''}registados para ${fullName(target)}.`,
+      timestamp: Date.now(),
+      highlightPersonIds: [target.id, ...matches.map((p) => p.id)],
+    };
+  }
+
+  // Case 3: "esposa / marido / cônjuge de @X"
+  if (uniqueMentioned.length >= 1 && /(esposa|marido|esposo|c[ôo]njuge)/i.test(lower)) {
+    const target = uniqueMentioned[uniqueMentioned.length - 1];
+    const spouses = tree.relations
+      .filter(
+        (r) =>
+          r.kind === 'spouse_of' &&
+          (r.sourceId === target.id || r.targetId === target.id)
+      )
+      .map((r) => {
+        const otherId = r.sourceId === target.id ? r.targetId : r.sourceId;
+        return tree.persons.find((p) => p.id === otherId);
+      })
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    return {
+      id: `ai-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      senderName: 'Assistente Genealógico',
+      senderType: 'ai',
+      text:
+        spouses.length > 0
+          ? `Cônjuge(s) registado(s) de ${fullName(target)}: ${spouses.map((s) => fullName(s)).join(', ')}.`
+          : `Ainda não há cônjuge registado para ${fullName(target)} na árvore.`,
+      timestamp: Date.now(),
+      highlightPersonIds: [target.id, ...spouses.map((s) => s.id)],
+    };
+  }
+
+  // Case 4: Check for "adiciona ...: Nome1, Nome2" pattern with 1 mentioned anchor person
   const isAddIntent = /\b(adiciona|adicionar|acrescenta|insere|cria)\b/i.test(lower);
 
   if (isAddIntent && uniqueMentioned.length === 1) {
@@ -207,7 +297,7 @@ export function buildLocalAiChatReply(tree: FamilyTree, rawMessage: string): Cha
     }
   }
 
-  // Case 3: Single person mentioned -> kinship to root + direct family info
+  // Case 5: Single person mentioned -> kinship to root + animated path + direct family info
   if (uniqueMentioned.length === 1) {
     const pA = uniqueMentioned[0];
     const pathInfo = findPathToRoot(tree, pA.id);
@@ -219,10 +309,12 @@ export function buildLocalAiChatReply(tree: FamilyTree, rawMessage: string): Cha
       .map((p) => fullName(p));
 
     const parts: string[] = [];
+    let animSteps = undefined;
     if (rootPerson && rootPerson.id !== pA.id) {
       const toRoot = computeKinship(tree, rootPerson.id, pA.id);
       if (toRoot.found) {
         parts.push(toRoot.sentence);
+        animSteps = toRoot.steps;
       }
     } else if (rootPerson?.id === pA.id) {
       parts.push(`${fullName(pA)} é a pessoa raiz atual da árvore.`);
@@ -247,10 +339,11 @@ export function buildLocalAiChatReply(tree: FamilyTree, rawMessage: string): Cha
       highlightPersonIds: Array.from(
         new Set([...pathInfo.pathPersonIds, ...pathInfo.directFamilyIds])
       ),
+      animatedPath: animSteps,
     };
   }
 
-  // Case 4: General query
+  // Case 6: General query
   const rootPerson = tree.persons.find((p) => p.id === tree.rootPersonId);
   return {
     id: `ai-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

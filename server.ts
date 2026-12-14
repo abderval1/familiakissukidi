@@ -107,12 +107,27 @@ const ai = new GoogleGenAI({
 
 // Express Setup
 const app = express();
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 // REST API: Fetch or create tree
 app.get('/api/trees/:id', (req, res) => {
   const tree = getOrCreateTree(req.params.id);
   res.json(tree);
+});
+
+// REST API: Pull missed messages since timestamp ("puxar no off")
+app.get('/api/trees/:id/messages', (req, res) => {
+  const tree = getOrCreateTree(req.params.id);
+  const since = Number(req.query.since) || 0;
+  const chatMessages = tree.chatMessages.filter((m) => m.timestamp > since);
+  const privateMessages = (tree.privateMessages ?? []).filter(
+    (m) => m.timestamp > since
+  );
+  res.json({
+    chatMessages,
+    privateMessages,
+    serverTime: Date.now(),
+  });
 });
 
 app.post('/api/trees', (req, res) => {
@@ -375,11 +390,15 @@ Regras:
       }>;
     };
 
-    // Also include deterministic kinship path IDs if available
-    const pathHighlightIds =
+    // Also include deterministic kinship path IDs + animated steps if available
+    const pathKinship =
       uniqueMentioned.length >= 2
-        ? computeKinship(tree, uniqueMentioned[0].id, uniqueMentioned[1].id).pathPersonIds
-        : [];
+        ? computeKinship(tree, uniqueMentioned[0].id, uniqueMentioned[1].id)
+        : uniqueMentioned.length === 1 && tree.rootPersonId && tree.rootPersonId !== uniqueMentioned[0].id
+          ? computeKinship(tree, tree.rootPersonId, uniqueMentioned[0].id)
+          : null;
+
+    const pathHighlightIds = pathKinship?.pathPersonIds ?? [];
     const mergedHighlights = Array.from(
       new Set([...(parsed.highlightPersonIds ?? []), ...pathHighlightIds])
     );
@@ -406,6 +425,9 @@ Regras:
       text: parsed.reply,
       timestamp: Date.now(),
       highlightPersonIds: mergedHighlights,
+      ...(pathKinship?.steps && pathKinship.steps.length > 1
+        ? { animatedPath: pathKinship.steps }
+        : {}),
       ...(parsed.shouldProposeAddition &&
       parsed.proposedPersons &&
       parsed.proposedPersons.length > 0
@@ -435,8 +457,8 @@ Regras:
 
     // Append AI message to tree chat and broadcast to WebSocket room
     tree.chatMessages.push(aiMessage);
-    if (tree.chatMessages.length > 100) {
-      tree.chatMessages = tree.chatMessages.slice(-100);
+    if (tree.chatMessages.length > 150) {
+      tree.chatMessages = tree.chatMessages.slice(-150);
     }
     tree.updatedAt = Date.now();
     saveTreesToDisk();
@@ -451,6 +473,197 @@ Regras:
   }
 });
 
+// REST API: Generate literary family story (#7)
+app.post('/api/ai/story', async (req, res) => {
+  const { treeId } = req.body as { treeId?: string };
+  if (!treeId) {
+    res.status(400).json({ error: 'treeId é obrigatório.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({ error: 'Chave Gemini API não configurada.' });
+    return;
+  }
+  const tree = getOrCreateTree(treeId);
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Escreve uma crónica literária e emotiva em Português (3 a 4 parágrafos bem redigidos) contando a história desta família com base nos dados reais abaixo. Menciona origens, cidades/migrações, profissões e gerações reais sem inventar datas falsas.
+Dados:
+Título: ${tree.title}
+Raiz: ${tree.rootLabel}
+Membros: ${JSON.stringify(
+        tree.persons.map((p) => ({
+          nome: fullName(p),
+          nascimento: p.birthDate,
+          falecimento: p.deathDate,
+          cidade: p.city,
+          pais: p.country,
+          ocupacao: p.occupation,
+          notas: p.notes,
+        }))
+      )}
+Relações: ${tree.relations.length}`,
+      config: {
+        systemInstruction:
+          'És um historiador e cronista de famílias angolanas e lusófonas. Escreve em Português elegante, claro e respeitoso.',
+      },
+    });
+    res.json({ story: (response.text ?? '').trim() });
+  } catch (err: unknown) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Erro ao gerar história familiar.',
+    });
+  }
+});
+
+// REST API: AI Photo Recognition (#10)
+app.post('/api/ai/recognize-photo', async (req, res) => {
+  const { treeId, imageDataUrl } = req.body as {
+    treeId?: string;
+    imageDataUrl?: string;
+  };
+  if (!treeId || !imageDataUrl) {
+    res.status(400).json({ error: 'treeId e imageDataUrl são obrigatórios.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({ error: 'Chave Gemini API não configurada.' });
+    return;
+  }
+  const match = imageDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) {
+    res.status(400).json({ error: 'Formato de imagem inválido.' });
+    return;
+  }
+  const tree = getOrCreateTree(treeId);
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: match[1],
+              data: match[2],
+            },
+          },
+          {
+            text: `Analisa esta fotografia de família. Descreve brevemente a época aproximada, cenário e quantas pessoas aparecem, e pergunta "Quem aparece nesta fotografia?" sugerindo candidatos prováveis da lista abaixo (por idade/género/descrição):
+Membros da árvore: ${JSON.stringify(
+              tree.persons.map((p) => ({
+                id: p.id,
+                nome: fullName(p),
+                genero: p.gender,
+                nascimento: p.birthDate,
+                cidade: p.city,
+              }))
+            )}`,
+          },
+        ],
+      },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            question: { type: Type.STRING },
+            description: { type: Type.STRING },
+            suggestedPersonIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['question', 'description', 'suggestedPersonIds'],
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      question?: string;
+      description?: string;
+      suggestedPersonIds?: string[];
+    };
+    res.json({
+      question: parsed.question || 'Quem aparece nesta fotografia?',
+      description: parsed.description || '',
+      suggestedPersonIds: parsed.suggestedPersonIds ?? [],
+    });
+  } catch (err: unknown) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Erro ao analisar fotografia.',
+    });
+  }
+});
+
+// REST API: WhatsApp Family Mode parser (#11)
+app.post('/api/ai/parse-whatsapp', async (req, res) => {
+  const { treeId, text } = req.body as { treeId?: string; text?: string };
+  if (!treeId || !text?.trim()) {
+    res.status(400).json({ error: 'treeId e text são obrigatórios.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({ error: 'Chave Gemini API não configurada.' });
+    return;
+  }
+  const tree = getOrCreateTree(treeId);
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Extrai todas as pessoas e ligações familiares desta conversa estilo WhatsApp, associando a pessoas já existentes quando o nome corresponder.
+Texto WhatsApp:
+"""
+${text}
+"""
+Pessoas já existentes: ${JSON.stringify(
+        tree.persons.map((p) => ({ id: p.id, nome: fullName(p), genero: p.gender }))
+      )}`,
+      config: {
+        systemInstruction:
+          'Converte mensagens informais de família em nós e relações genealógicas. Valores válidos de relationType: Pai, Mãe, Filho, Filha, Marido, Esposa, Irmão, Irmã, Avô, Avó, Tio, Tia.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            newPersons: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  tempId: { type: Type.STRING },
+                  firstName: { type: Type.STRING },
+                  lastName: { type: Type.STRING },
+                  gender: { type: Type.STRING },
+                },
+                required: ['tempId', 'firstName', 'lastName', 'gender'],
+              },
+            },
+            newRelations: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sourceIdOrTempId: { type: Type.STRING },
+                  targetIdOrTempId: { type: Type.STRING },
+                  relationType: { type: Type.STRING },
+                },
+                required: ['sourceIdOrTempId', 'targetIdOrTempId', 'relationType'],
+              },
+            },
+          },
+          required: ['newPersons', 'newRelations'],
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json(parsed);
+  } catch (err: unknown) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Erro ao interpretar mensagens WhatsApp.',
+    });
+  }
+});
+
 // Create HTTP server & attach WebSocket server
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
@@ -460,6 +673,7 @@ interface ClientMeta {
   clientId: string;
   treeId: string | null;
   name: string;
+  phone: string;
   color: string;
   role: TreeRole;
 }
@@ -477,6 +691,7 @@ function getRoomPresence(treeId: string): PresenceUser[] {
       list.push({
         clientId: meta.clientId,
         name: meta.name,
+        phone: meta.phone,
         color: meta.color,
         role: meta.role,
       });
@@ -510,6 +725,7 @@ wss.on('connection', (ws) => {
     clientId,
     treeId: null,
     name: 'Visitante',
+    phone: '',
     color,
     role: 'editor',
   });
@@ -539,6 +755,7 @@ wss.on('connection', (ws) => {
       const tree = getOrCreateTree(msg.treeId);
       meta.treeId = tree.id;
       meta.name = msg.userName?.trim().slice(0, 32) || 'Colaborador';
+      meta.phone = msg.userPhone?.trim().slice(0, 24) || '';
       meta.role = msg.role || tree.publicRole || 'editor';
 
       if (!rooms.has(tree.id)) {
@@ -555,8 +772,25 @@ wss.on('connection', (ws) => {
     if (!meta.treeId) return;
     const tree = getOrCreateTree(meta.treeId);
 
-    // Enforce viewer read-only safety on mutations
-    if (meta.role === 'viewer' && msg.type !== 'chat:post') {
+    if (msg.type === 'profile:update') {
+      meta.name = msg.userName?.trim().slice(0, 32) || meta.name;
+      if (msg.userPhone !== undefined) {
+        meta.phone = msg.userPhone.trim().slice(0, 24);
+      }
+      broadcastToRoom(tree.id, {
+        type: 'presence:update',
+        presence: getRoomPresence(tree.id),
+      });
+      return;
+    }
+
+    // Enforce viewer read-only safety on structural edits (allow chat, private chat, and comments)
+    if (
+      meta.role === 'viewer' &&
+      msg.type !== 'chat:post' &&
+      msg.type !== 'chat:private' &&
+      msg.type !== 'person:comment'
+    ) {
       sendWs(ws, { type: 'error', message: 'Modo Visualizador: sem permissão para editar.' });
       return;
     }
@@ -581,6 +815,40 @@ wss.on('connection', (ws) => {
         tree.updatedAt = Date.now();
         saveTreesToDisk();
         broadcastToRoom(tree.id, { type: 'person:upsert', person: safePerson }, ws);
+        break;
+      }
+      case 'person:comment': {
+        const person = tree.persons.find((p) => p.id === msg.personId);
+        if (person) {
+          const list = person.comments ?? [];
+          if (!list.some((c) => c.id === msg.comment.id)) {
+            person.comments = [...list, msg.comment];
+            tree.updatedAt = Date.now();
+            saveTreesToDisk();
+            broadcastToRoom(
+              tree.id,
+              { type: 'person:comment', personId: msg.personId, comment: msg.comment },
+              ws
+            );
+          }
+        }
+        break;
+      }
+      case 'person:media': {
+        const person = tree.persons.find((p) => p.id === msg.personId);
+        if (person) {
+          const list = person.mediaItems ?? [];
+          if (!list.some((m) => m.id === msg.media.id)) {
+            person.mediaItems = [...list, msg.media];
+            tree.updatedAt = Date.now();
+            saveTreesToDisk();
+            broadcastToRoom(
+              tree.id,
+              { type: 'person:media', personId: msg.personId, media: msg.media },
+              ws
+            );
+          }
+        }
         break;
       }
       case 'person:move': {
@@ -668,12 +936,23 @@ wss.on('connection', (ws) => {
         const already = tree.chatMessages.some((m) => m.id === msg.message.id);
         if (!already) {
           tree.chatMessages.push(msg.message);
-          if (tree.chatMessages.length > 100) {
-            tree.chatMessages = tree.chatMessages.slice(-100);
+          if (tree.chatMessages.length > 150) {
+            tree.chatMessages = tree.chatMessages.slice(-150);
           }
           tree.updatedAt = Date.now();
           saveTreesToDisk();
           broadcastToRoom(tree.id, { type: 'chat:post', message: msg.message }, ws);
+        }
+        break;
+      }
+      case 'chat:private': {
+        const pList = tree.privateMessages ?? [];
+        if (!pList.some((m) => m.id === msg.message.id)) {
+          const next = [...pList, msg.message];
+          tree.privateMessages = next.length > 300 ? next.slice(-300) : next;
+          tree.updatedAt = Date.now();
+          saveTreesToDisk();
+          broadcastToRoom(tree.id, { type: 'chat:private', message: msg.message }, ws);
         }
         break;
       }

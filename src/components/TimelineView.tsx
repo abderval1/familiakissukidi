@@ -1,6 +1,9 @@
-import { useMemo } from 'react';
-import { Calendar, ArrowUpRight } from 'lucide-react';
-import { extractTimelineEvents } from '../shared/kinship.ts';
+import { useMemo, useState } from 'react';
+import { ArrowUpRight, BookOpen, Calendar, Check, Copy } from 'lucide-react';
+import {
+  extractTimelineEvents,
+  generateLocalFamilyStory,
+} from '../shared/kinship.ts';
 import type { FamilyTree } from '../shared/types.ts';
 
 interface TimelineViewProps {
@@ -10,18 +13,98 @@ interface TimelineViewProps {
 
 export function TimelineView({ tree, onSelectPerson }: TimelineViewProps) {
   const events = useMemo(() => extractTimelineEvents(tree), [tree]);
+  const [story, setStory] = useState<string>('');
+  const [storyLoading, setStoryLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const handleGenerateStory = async () => {
+    setStoryLoading(true);
+    try {
+      const res = await fetch('/api/ai/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ treeId: tree.id }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = (await res.json()) as { story?: string };
+        if (data.story) {
+          setStory(data.story);
+          setStoryLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Static fallback below
+    }
+    setStory(generateLocalFamilyStory(tree));
+    setStoryLoading(false);
+  };
+
+  const handleCopyStory = async () => {
+    if (!story) return;
+    try {
+      await navigator.clipboard.writeText(story);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 px-4 py-8 pb-24 sm:px-8">
       <div className="mx-auto max-w-3xl">
-        <div className="mb-8 border-b border-slate-200 pb-5">
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 text-balance">
-            Timeline Familiar — {tree.title}
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
-            Cronologia de nascimentos e marcos registados na árvore ({events.length} eventos).
-          </p>
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200 pb-5">
+          <div>
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 text-balance">
+              Timeline Familiar — {tree.title}
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Cronologia de nascimentos e marcos registados na árvore ({events.length} eventos).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleGenerateStory}
+            disabled={storyLoading}
+            className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[40px]"
+          >
+            <BookOpen className="h-4 w-4" />
+            {storyLoading ? 'A escrever história...' : 'Gerar história familiar'}
+          </button>
         </div>
+
+        {/* AI Family Chronicle Card (#7) */}
+        {story && (
+          <div className="mb-8 rounded-2xl border border-teal-200 bg-white p-5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <span className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+                Crónica da Família
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyStory}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3 w-3 text-teal-700" />
+                    Copiada
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    Copiar
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
+              {story}
+            </p>
+          </div>
+        )}
 
         {events.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">

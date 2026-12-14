@@ -4,14 +4,19 @@ import { normalizeRelationInput } from '../shared/kinship.ts';
 import {
   buildLocalAiChatReply,
   loadLocalTree,
+  loadOfflineOutbox,
   saveLocalTree,
+  saveOfflineOutbox,
 } from '../shared/localTreeStore.ts';
 import type {
   ChatMessage,
   FamilyRelation,
   FamilyTree,
+  MediaAttachment,
+  PersonComment,
   PersonNode,
   PresenceUser,
+  PrivateChatMessage,
   TreeLayoutMode,
   TreeRole,
   UserRelationInput,
@@ -19,16 +24,31 @@ import type {
   WsServerMessage,
 } from '../shared/types.ts';
 
-function getStoredUserName(): { name: string; explicit: boolean } {
+function getStoredUserProfile(): {
+  name: string;
+  phone: string;
+  explicit: boolean;
+} {
   try {
+    const rawProfile = localStorage.getItem('kissukidi_user_profile_v1');
+    if (rawProfile) {
+      const parsed = JSON.parse(rawProfile) as { name?: string; phone?: string };
+      if (parsed.name?.trim()) {
+        return {
+          name: parsed.name.trim(),
+          phone: parsed.phone?.trim() ?? '',
+          explicit: true,
+        };
+      }
+    }
     const existing = localStorage.getItem('raizviva_user_name');
     const explicit = localStorage.getItem('raizviva_user_named') === '1';
-    if (existing) return { name: existing, explicit };
+    if (existing) return { name: existing, phone: '', explicit };
     const generated = `Familiar ${Math.floor(100 + Math.random() * 899)}`;
     localStorage.setItem('raizviva_user_name', generated);
-    return { name: generated, explicit: false };
+    return { name: generated, phone: '', explicit: false };
   } catch {
-    return { name: 'Visitante', explicit: false };
+    return { name: 'Visitante', phone: '', explicit: false };
   }
 }
 
@@ -36,12 +56,23 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
   const [tree, setTree] = useState<FamilyTree | null>(null);
   const [presence, setPresence] = useState<PresenceUser[]>([]);
   const [connected, setConnected] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [syncingMessages, setSyncingMessages] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
-  const initialUser = getStoredUserName();
+
+  const initialUser = getStoredUserProfile();
   const [userName, setUserNameState] = useState<string>(initialUser.name);
+  const [userPhone, setUserPhoneState] = useState<string>(initialUser.phone);
   const [hasExplicitName, setHasExplicitName] = useState<boolean>(initialUser.explicit);
+
+  const userNameRef = useRef(userName);
+  const userPhoneRef = useRef(userPhone);
+  userNameRef.current = userName;
+  userPhoneRef.current = userPhone;
 
   const wsRef = useRef<WebSocket | null>(null);
   const bcRef = useRef<BroadcastChannel | null>(null);
@@ -61,19 +92,66 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     }
   }, [tree]);
 
-  const setUserName = useCallback((name: string) => {
-    const clean = name.trim().slice(0, 32) || 'Visitante';
-    setUserNameState(clean);
-    setHasExplicitName(Boolean(name.trim()));
-    try {
-      localStorage.setItem('raizviva_user_name', clean);
-      if (name.trim()) {
-        localStorage.setItem('raizviva_user_named', '1');
-      }
-    } catch {
-      // ignore storage failure
-    }
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
   }, []);
+
+  const sendWs = useCallback((msg: WsClientMessage) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(msg));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const updateUserProfile = useCallback(
+    (name: string, phone?: string) => {
+      const cleanName = name.trim().slice(0, 32) || 'Visitante';
+      const cleanPhone =
+        phone !== undefined ? phone.trim().slice(0, 24) : userPhoneRef.current;
+
+      setUserNameState(cleanName);
+      setUserPhoneState(cleanPhone);
+      setHasExplicitName(Boolean(name.trim()));
+      userNameRef.current = cleanName;
+      userPhoneRef.current = cleanPhone;
+
+      try {
+        localStorage.setItem('raizviva_user_name', cleanName);
+        if (name.trim()) {
+          localStorage.setItem('raizviva_user_named', '1');
+        }
+        localStorage.setItem(
+          'kissukidi_user_profile_v1',
+          JSON.stringify({ name: cleanName, phone: cleanPhone })
+        );
+      } catch {
+        // ignore storage failures
+      }
+
+      sendWs({
+        type: 'profile:update',
+        treeId,
+        userName: cleanName,
+        userPhone: cleanPhone,
+      });
+    },
+    [sendWs, treeId]
+  );
+
+  const setUserName = useCallback(
+    (name: string) => {
+      updateUserProfile(name);
+    },
+    [updateUserProfile]
+  );
 
   const broadcastLocalSnapshot = useCallback((nextTree: FamilyTree) => {
     saveLocalTree(nextTree);
@@ -101,11 +179,134 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     [broadcastLocalSnapshot]
   );
 
-  const sendWs = useCallback((msg: WsClientMessage) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(msg));
+  // Pull missed public & private messages + flush offline outbox ("puxar no off")
+  const pullMissedMessages = useCallback(async () => {
+    const current = treeRef.current;
+    if (!current) return { pulledCount: 0, flushedCount: 0 };
+    setSyncingMessages(true);
+    let pulledCount = 0;
+    let flushedCount = 0;
+
+    try {
+      // 1. Flush offline queued messages if WebSocket is open
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        const outbox = loadOfflineOutbox();
+        const remainingPub: typeof outbox.publicMessages = [];
+        for (const item of outbox.publicMessages) {
+          if (item.treeId === treeId) {
+            const cleanMsg: ChatMessage = { ...item.message, pendingOffline: false };
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'chat:post',
+                treeId,
+                message: cleanMsg,
+              } satisfies WsClientMessage)
+            );
+            flushedCount += 1;
+          } else {
+            remainingPub.push(item);
+          }
+        }
+
+        const remainingPriv: typeof outbox.privateMessages = [];
+        for (const item of outbox.privateMessages) {
+          if (item.treeId === treeId) {
+            const cleanPriv: PrivateChatMessage = {
+              ...item.message,
+              pendingOffline: false,
+            };
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'chat:private',
+                treeId,
+                message: cleanPriv,
+              } satisfies WsClientMessage)
+            );
+            flushedCount += 1;
+          } else {
+            remainingPriv.push(item);
+          }
+        }
+
+        saveOfflineOutbox({
+          publicMessages: remainingPub,
+          privateMessages: remainingPriv,
+        });
+
+        if (flushedCount > 0) {
+          commitTreeUpdate((prev) => ({
+            ...prev,
+            chatMessages: prev.chatMessages.map((m) =>
+              m.pendingOffline ? { ...m, pendingOffline: false } : m
+            ),
+            privateMessages: (prev.privateMessages ?? []).map((m) =>
+              m.pendingOffline ? { ...m, pendingOffline: false } : m
+            ),
+          }));
+        }
+      }
+
+      // 2. Pull missed messages from server since last timestamp
+      const lastPubTs = current.chatMessages.reduce(
+        (acc, m) => Math.max(acc, m.timestamp),
+        0
+      );
+      const lastPrivTs = (current.privateMessages ?? []).reduce(
+        (acc, m) => Math.max(acc, m.timestamp),
+        0
+      );
+      const since = Math.min(lastPubTs || 0, lastPrivTs || lastPubTs || 0);
+
+      const res = await fetch(
+        `/api/trees/${encodeURIComponent(treeId)}/messages?since=${since}`
+      );
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = (await res.json()) as {
+          chatMessages?: ChatMessage[];
+          privateMessages?: PrivateChatMessage[];
+        };
+        const incomingPub = data.chatMessages ?? [];
+        const incomingPriv = data.privateMessages ?? [];
+
+        if (incomingPub.length > 0 || incomingPriv.length > 0) {
+          commitTreeUpdate((prev) => {
+            const existingPubIds = new Set(prev.chatMessages.map((m) => m.id));
+            const newPub = incomingPub.filter((m) => !existingPubIds.has(m.id));
+
+            const curPriv = prev.privateMessages ?? [];
+            const existingPrivIds = new Set(curPriv.map((m) => m.id));
+            const newPriv = incomingPriv.filter((m) => !existingPrivIds.has(m.id));
+
+            pulledCount = newPub.length + newPriv.length;
+            if (pulledCount === 0) return prev;
+
+            return {
+              ...prev,
+              chatMessages: [...prev.chatMessages, ...newPub].sort(
+                (a, b) => a.timestamp - b.timestamp
+              ),
+              privateMessages: [...curPriv, ...newPriv].sort(
+                (a, b) => a.timestamp - b.timestamp
+              ),
+            };
+          });
+        }
+      }
+    } catch {
+      // Offline mode: safely keep cached localStorage messages
+    } finally {
+      setSyncingMessages(false);
     }
-  }, []);
+
+    return { pulledCount, flushedCount };
+  }, [commitTreeUpdate, treeId]);
+
+  useEffect(() => {
+    if (isOnline && connected) {
+      void pullMissedMessages();
+    }
+  }, [connected, isOnline, pullMissedMessages]);
 
   // Load initial REST snapshot (with silent localStorage/seed fallback for static Vercel) + connect WebSocket & BroadcastChannel
   useEffect(() => {
@@ -145,7 +346,9 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     try {
       const bc = new BroadcastChannel(`kissukidi_bc_${treeId}`);
       bcRef.current = bc;
-      bc.onmessage = (ev: MessageEvent<{ senderTabId?: string; tree?: FamilyTree }>) => {
+      bc.onmessage = (
+        ev: MessageEvent<{ senderTabId?: string; tree?: FamilyTree }>
+      ) => {
         if (cancelled) return;
         if (ev.data?.senderTabId === tabIdRef.current) return;
         if (ev.data?.tree && ev.data.tree.id === treeId) {
@@ -179,7 +382,8 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
           JSON.stringify({
             type: 'join',
             treeId,
-            userName,
+            userName: userNameRef.current,
+            userPhone: userPhoneRef.current,
             role: roleOverride ?? 'editor',
           } satisfies WsClientMessage)
         );
@@ -210,6 +414,34 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
                 ? prev.persons.map((p) => (p.id === msg.person.id ? msg.person : p))
                 : [...prev.persons, msg.person];
               return { ...prev, persons, updatedAt: Date.now() };
+            });
+            break;
+          case 'person:comment':
+            setTree((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                persons: prev.persons.map((p) => {
+                  if (p.id !== msg.personId) return p;
+                  const list = p.comments ?? [];
+                  if (list.some((c) => c.id === msg.comment.id)) return p;
+                  return { ...p, comments: [...list, msg.comment] };
+                }),
+              };
+            });
+            break;
+          case 'person:media':
+            setTree((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                persons: prev.persons.map((p) => {
+                  if (p.id !== msg.personId) return p;
+                  const list = p.mediaItems ?? [];
+                  if (list.some((m) => m.id === msg.media.id)) return p;
+                  return { ...p, mediaItems: [...list, msg.media] };
+                }),
+              };
             });
             break;
           case 'person:move':
@@ -278,6 +510,14 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
               return { ...prev, chatMessages: [...prev.chatMessages, msg.message] };
             });
             break;
+          case 'chat:private':
+            setTree((prev) => {
+              if (!prev) return prev;
+              const list = prev.privateMessages ?? [];
+              if (list.some((m) => m.id === msg.message.id)) return prev;
+              return { ...prev, privateMessages: [...list, msg.message] };
+            });
+            break;
           case 'chat:action_status':
             setTree((prev) => {
               if (!prev) return prev;
@@ -314,7 +554,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       bcRef.current?.close();
       bcRef.current = null;
     };
-  }, [treeId, userName, roleOverride]);
+  }, [treeId, roleOverride]);
 
   const upsertPerson = useCallback(
     (person: PersonNode) => {
@@ -367,6 +607,54 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       }
     },
     [commitTreeUpdate, effectiveRole, sendWs, tree, treeId]
+  );
+
+  const addPersonComment = useCallback(
+    (personId: string, text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const comment: PersonComment = {
+        id: `cmt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        authorName: userNameRef.current,
+        authorPhone: userPhoneRef.current || undefined,
+        text: clean,
+        timestamp: Date.now(),
+      };
+      commitTreeUpdate((prev) => ({
+        ...prev,
+        persons: prev.persons.map((p) =>
+          p.id === personId
+            ? { ...p, comments: [...(p.comments ?? []), comment] }
+            : p
+        ),
+        updatedAt: Date.now(),
+      }));
+      sendWs({ type: 'person:comment', treeId, personId, comment });
+    },
+    [commitTreeUpdate, sendWs, treeId]
+  );
+
+  const addPersonMedia = useCallback(
+    (personId: string, media: Omit<MediaAttachment, 'id' | 'addedBy' | 'timestamp'>) => {
+      if (effectiveRole === 'viewer') return;
+      const item: MediaAttachment = {
+        id: `med-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        ...media,
+        addedBy: userNameRef.current,
+        timestamp: Date.now(),
+      };
+      commitTreeUpdate((prev) => ({
+        ...prev,
+        persons: prev.persons.map((p) =>
+          p.id === personId
+            ? { ...p, mediaItems: [...(p.mediaItems ?? []), item] }
+            : p
+        ),
+        updatedAt: Date.now(),
+      }));
+      sendWs({ type: 'person:media', treeId, personId, media: item });
+    },
+    [commitTreeUpdate, effectiveRole, sendWs, treeId]
   );
 
   const movePerson = useCallback(
@@ -450,7 +738,10 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
   const updateTreeMeta = useCallback(
     (
       patch: Partial<
-        Pick<FamilyTree, 'title' | 'rootLabel' | 'rootPersonId' | 'rootCreatedBy' | 'publicRole'>
+        Pick<
+          FamilyTree,
+          'title' | 'rootLabel' | 'rootPersonId' | 'rootCreatedBy' | 'publicRole'
+        >
       >
     ) => {
       if (effectiveRole === 'viewer') return;
@@ -484,19 +775,32 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       const clean = text.trim();
       if (!clean) return;
 
+      const sentOverWs =
+        isOnline &&
+        wsRef.current !== null &&
+        wsRef.current.readyState === WebSocket.OPEN;
+
       const userMsg: ChatMessage = {
         id: `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        senderName: userName,
+        senderName: userNameRef.current,
+        senderPhone: userPhoneRef.current || undefined,
         senderType: 'user',
         text: clean,
         timestamp: Date.now(),
+        pendingOffline: !sentOverWs && !isOnline,
       };
 
       commitTreeUpdate((prev) => ({
         ...prev,
         chatMessages: [...prev.chatMessages, userMsg],
       }));
-      sendWs({ type: 'chat:post', treeId, message: userMsg });
+
+      const dispatched = sendWs({ type: 'chat:post', treeId, message: userMsg });
+      if (!dispatched && !isOnline) {
+        const outbox = loadOfflineOutbox();
+        outbox.publicMessages.push({ treeId, message: userMsg });
+        saveOfflineOutbox(outbox);
+      }
 
       if (askAi) {
         setAiThinking(true);
@@ -504,7 +808,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
           const res = await fetch('/api/ai/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ treeId, message: clean, senderName: userName }),
+            body: JSON.stringify({
+              treeId,
+              message: clean,
+              senderName: userNameRef.current,
+            }),
           });
           const contentType = res.headers.get('content-type') || '';
           if (!res.ok || !contentType.includes('application/json')) {
@@ -533,7 +841,38 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
         }
       }
     },
-    [commitTreeUpdate, sendWs, treeId, userName]
+    [commitTreeUpdate, isOnline, sendWs, treeId]
+  );
+
+  const sendPrivateMessage = useCallback(
+    (recipientName: string, recipientPhone: string, text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+
+      const msg: PrivateChatMessage = {
+        id: `pm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        senderName: userNameRef.current,
+        senderPhone: userPhoneRef.current || '',
+        recipientName,
+        recipientPhone,
+        text: clean,
+        timestamp: Date.now(),
+        pendingOffline: !isOnline,
+      };
+
+      commitTreeUpdate((prev) => ({
+        ...prev,
+        privateMessages: [...(prev.privateMessages ?? []), msg],
+      }));
+
+      const dispatched = sendWs({ type: 'chat:private', treeId, message: msg });
+      if (!dispatched && !isOnline) {
+        const outbox = loadOfflineOutbox();
+        outbox.privateMessages.push({ treeId, message: msg });
+        saveOfflineOutbox(outbox);
+      }
+    },
+    [commitTreeUpdate, isOnline, sendWs, treeId]
   );
 
   const resolveProposedAction = useCallback(
@@ -554,7 +893,8 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       if (!accept) return;
 
       const idMap = new Map<string, string>();
-      const anchor = tree.persons.find((p) => p.id === tree.rootPersonId) ?? tree.persons[0];
+      const anchor =
+        tree.persons.find((p) => p.id === tree.rootPersonId) ?? tree.persons[0];
       const baseX = anchor ? anchor.x : 200;
       const baseY = anchor ? anchor.y + 180 : 200;
 
@@ -574,7 +914,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
           photoUrl: '',
           occupation: draft.occupation || '',
           notes: draft.notes || '',
-          createdBy: userName,
+          createdBy: userNameRef.current,
           x: baseX + (idx - (msg.proposedAction!.newPersons.length - 1) / 2) * 260,
           y: baseY,
         };
@@ -582,7 +922,6 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
         upsertPerson(newPerson);
       });
 
-      // Resolve relations after persons exist
       const allPersons = [...tree.persons, ...createdPersons];
       msg.proposedAction.newRelations.forEach((relDraft, idx) => {
         const srcId = idMap.get(relDraft.sourceIdOrTempId) ?? relDraft.sourceIdOrTempId;
@@ -606,22 +945,58 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
         sendWs({ type: 'relation:add', treeId, relation: rel });
       });
     },
-    [commitTreeUpdate, effectiveRole, sendWs, tree, treeId, upsertPerson, userName]
+    [commitTreeUpdate, effectiveRole, sendWs, tree, treeId, upsertPerson]
   );
+
+  const importParsedBranch = useCallback(
+    (newPersons: PersonNode[], newRelations: FamilyRelation[]) => {
+      if (effectiveRole === 'viewer') return;
+      commitTreeUpdate((prev) => ({
+        ...prev,
+        persons: [...prev.persons, ...newPersons],
+        relations: [...prev.relations, ...newRelations],
+        updatedAt: Date.now(),
+      }));
+      newPersons.forEach((p) => sendWs({ type: 'person:upsert', treeId, person: p }));
+      newRelations.forEach((r) => sendWs({ type: 'relation:add', treeId, relation: r }));
+    },
+    [commitTreeUpdate, effectiveRole, sendWs, treeId]
+  );
+
+  // Always include local user in effective online presence when WS isn't connected (e.g. Vercel static)
+  const effectivePresence: PresenceUser[] =
+    presence.length > 0
+      ? presence
+      : [
+          {
+            clientId: 'local-self',
+            name: userName,
+            phone: userPhone,
+            color: '#0f766e',
+            role: effectiveRole,
+          },
+        ];
 
   return {
     tree,
-    presence,
+    presence: effectivePresence,
     connected,
+    isOnline,
+    syncingMessages,
     loading,
     error,
     aiThinking,
     userName,
+    userPhone,
     hasExplicitName,
     effectiveRole,
     setUserName,
+    updateUserProfile,
+    pullMissedMessages,
     upsertPerson,
     createPersonWithRelation,
+    addPersonComment,
+    addPersonMedia,
     movePerson,
     deletePerson,
     addRelation,
@@ -629,6 +1004,8 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     updateTreeMeta,
     applyLayout,
     sendChatMessage,
+    sendPrivateMessage,
     resolveProposedAction,
+    importParsedBranch,
   };
 }
