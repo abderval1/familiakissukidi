@@ -1,0 +1,6 @@
+{
+  "name": "RaizViva — Árvore Genealógica Colaborativa",
+  "description": "Árvore genealógica colaborativa em tempo real com editor gráfico de arrastar e soltar, cálculo inteligente de parentesco por grafo e assistente IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

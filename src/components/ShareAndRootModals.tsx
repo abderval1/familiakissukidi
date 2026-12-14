@@ -1,0 +1,442 @@
+import { useState, type FormEvent } from 'react';
+import { Check, Copy, Crown, Globe, Plus, Shield, X } from 'lucide-react';
+import { fullName } from '../shared/kinship.ts';
+import type { FamilyTree, TreeRole } from '../shared/types.ts';
+
+interface ShareModalProps {
+  tree: FamilyTree;
+  currentRole: TreeRole;
+  userName: string;
+  onUpdateUserName: (name: string) => void;
+  onUpdatePublicRole: (role: TreeRole) => void;
+  onClose: () => void;
+}
+
+export function ShareModal({
+  tree,
+  currentRole,
+  userName,
+  onUpdateUserName,
+  onUpdatePublicRole,
+  onClose,
+}: ShareModalProps) {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [localName, setLocalName] = useState(userName);
+
+  const baseUrl = `${window.location.origin}/?tree=${encodeURIComponent(tree.id)}`;
+
+  const copyLink = async (key: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const roles: Array<{
+    role: TreeRole;
+    title: string;
+    desc: string;
+    url: string;
+  }> = [
+    {
+      role: 'viewer',
+      title: 'Visualizador',
+      desc: 'Apenas ver a árvore, pesquisar e consultar a IA',
+      url: `${baseUrl}&role=viewer`,
+    },
+    {
+      role: 'editor',
+      title: 'Editor',
+      desc: 'Adicionar, ligar e arrastar pessoas em tempo real',
+      url: `${baseUrl}&role=editor`,
+    },
+    {
+      role: 'admin',
+      title: 'Administrador',
+      desc: 'Alterar tudo, mudar a raiz e gerir permissões',
+      url: `${baseUrl}&role=admin`,
+    },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/40 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="font-display text-lg font-semibold text-slate-900">
+              Partilhar Árvore Colaborativa
+            </h3>
+            <p className="text-xs text-slate-500">
+              Sem necessidade de criar conta — qualquer pessoa com o link entra direto.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          {/* Your display name */}
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              O teu nome nesta sessão colaborativa
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={localName}
+                onChange={(e) => setLocalName(e.target.value)}
+                onBlur={() => onUpdateUserName(localName)}
+                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => onUpdateUserName(localName)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Atualizar
+              </button>
+            </div>
+          </div>
+
+          {/* Public Link (No Login) */}
+          <div className="rounded-xl border border-teal-700/20 bg-teal-50/50 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-teal-700" />
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Link Público (Sem Login)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Permissão padrão: {tree.publicRole === 'viewer' ? 'Visualizador' : tree.publicRole === 'admin' ? 'Administrador' : 'Editor'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyLink('public', baseUrl)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800 shrink-0"
+              >
+                {copiedKey === 'public' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copiar Link
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Permission Links Matrix */}
+          <div>
+            <p className="text-xs font-semibold text-slate-900 mb-2 flex items-center gap-1.5">
+              <Shield className="h-3.5 w-3.5 text-slate-500" />
+              Links por Nível de Permissão
+            </p>
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {roles.map((r) => (
+                <div
+                  key={r.role}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900">
+                      {r.title}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{r.desc}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {currentRole === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdatePublicRole(r.role)}
+                        className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
+                          tree.publicRole === r.role
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-500 hover:bg-slate-100'
+                        }`}
+                      >
+                        {tree.publicRole === r.role ? 'Padrão' : 'Tornar padrão'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => copyLink(r.role, r.url)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedKey === r.role ? (
+                        <Check className="h-3.5 w-3.5 text-teal-700" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      Copiar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface RootEditModalProps {
+  tree: FamilyTree;
+  canEdit: boolean;
+  onSave: (patch: { title: string; rootLabel: string; rootPersonId: string | null }) => void;
+  onClose: () => void;
+}
+
+export function RootEditModal({
+  tree,
+  canEdit,
+  onSave,
+  onClose,
+}: RootEditModalProps) {
+  const [title, setTitle] = useState(tree.title);
+  const [rootLabel, setRootLabel] = useState(tree.rootLabel);
+  const [rootPersonId, setRootPersonId] = useState<string>(tree.rootPersonId ?? '');
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    onSave({
+      title: title.trim() || tree.title,
+      rootLabel: rootLabel.trim() || tree.rootLabel,
+      rootPersonId: rootPersonId || null,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/40 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <Crown className="h-4 w-4 text-teal-700" />
+            <h3 className="font-display text-lg font-semibold text-slate-900">
+              Raiz Editável da Árvore
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Nome da Raiz (ex: Bisavô Manuel, Família Kissukidi, Tronco Familiar de Angola)
+            </label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={rootLabel}
+              onChange={(e) => setRootLabel(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Título Completo da Árvore
+            </label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Pessoa Âncora (Raiz do Grafo)
+            </label>
+            <select
+              disabled={!canEdit}
+              value={rootPersonId}
+              onChange={(e) => setRootPersonId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            >
+              {tree.persons.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {fullName(p)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Fechar
+            </button>
+            {canEdit && (
+              <button
+                type="submit"
+                className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800"
+              >
+                Atualizar Raiz
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface NewTreeModalProps {
+  onCreateTree: (data: {
+    title: string;
+    rootLabel: string;
+    founderFirstName: string;
+    founderLastName: string;
+  }) => Promise<void>;
+  onClose: () => void;
+}
+
+export function NewTreeModal({ onCreateTree, onClose }: NewTreeModalProps) {
+  const [title, setTitle] = useState('');
+  const [rootLabel, setRootLabel] = useState('');
+  const [founderFirstName, setFounderFirstName] = useState('');
+  const [founderLastName, setFounderLastName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !founderFirstName.trim()) return;
+    setSubmitting(true);
+    try {
+      await onCreateTree({
+        title: title.trim(),
+        rootLabel: rootLabel.trim() || `${founderFirstName} ${founderLastName}`.trim(),
+        founderFirstName: founderFirstName.trim(),
+        founderLastName: founderLastName.trim(),
+      });
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/40 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="font-display text-lg font-semibold text-slate-900">
+            Criar Nova Árvore Familiar
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Título da Árvore *
+            </label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ex: Tronco Familiar de Angola"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Etiqueta da Raiz
+            </label>
+            <input
+              type="text"
+              value={rootLabel}
+              onChange={(e) => setRootLabel(e.target.value)}
+              placeholder="Ex: Bisavô António"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Nome da Pessoa Raiz *
+              </label>
+              <input
+                type="text"
+                required
+                value={founderFirstName}
+                onChange={(e) => setFounderFirstName(e.target.value)}
+                placeholder="Ex: António"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Sobrenome
+              </label>
+              <input
+                type="text"
+                value={founderLastName}
+                onChange={(e) => setFounderLastName(e.target.value)}
+                placeholder="Ex: Silva"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Criar e Partilhar
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
