@@ -22,14 +22,20 @@ import type {
   PrivateChatMessage,
 } from './types.ts';
 
-function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      out[k] = v;
-    }
+function cleanForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => cleanForFirestore(item)) as unknown as T;
   }
-  return out as T;
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = cleanForFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export interface TreeMetaPayload {
@@ -55,7 +61,7 @@ export function buildTreeMetaPayload(tree: FamilyTree): TreeMetaPayload {
 }
 
 export function sanitizePersonForFirestore(person: PersonNode): PersonNode {
-  return stripUndefined({
+  return cleanForFirestore({
     id: person.id,
     firstName: (person.firstName || 'Sem Nome').slice(0, 120),
     lastName: (person.lastName || '').slice(0, 120),
@@ -76,66 +82,89 @@ export function sanitizePersonForFirestore(person: PersonNode): PersonNode {
   });
 }
 
+function handleWriteError(error: unknown, operation: OperationType, path: string): void {
+  console.error(`Firestore ${operation} error at ${path}:`, error);
+  if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+    handleFirestoreError(error, operation, path);
+  }
+}
+
 export async function writeFullTreeToFirestore(tree: FamilyTree): Promise<void> {
   const treePath = `trees/${tree.id}`;
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'trees', tree.id), buildTreeMetaPayload(tree));
+    // 1. Create/update parent tree doc FIRST so security rules' treeExists(treeId) passes for subcollections
+    await setDoc(doc(db, 'trees', tree.id), buildTreeMetaPayload(tree));
 
-    for (const p of tree.persons.slice(0, 250)) {
-      batch.set(
-        doc(db, 'trees', tree.id, 'persons', p.id),
-        sanitizePersonForFirestore(p)
+    // 2. Write subcollections in batches (under 450 ops per batch)
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    for (const p of tree.persons.slice(0, 300)) {
+      ops.push((b) =>
+        b.set(
+          doc(db, 'trees', tree.id, 'persons', p.id),
+          sanitizePersonForFirestore(p)
+        )
       );
     }
-    for (const r of tree.relations.slice(0, 400)) {
-      batch.set(doc(db, 'trees', tree.id, 'relations', r.id), {
-        id: r.id,
-        sourceId: r.sourceId,
-        targetId: r.targetId,
-        kind: r.kind,
-        label: (r.label || '').slice(0, 80),
-      });
+    for (const r of tree.relations.slice(0, 500)) {
+      ops.push((b) =>
+        b.set(doc(db, 'trees', tree.id, 'relations', r.id), {
+          id: r.id,
+          sourceId: r.sourceId,
+          targetId: r.targetId,
+          kind: r.kind,
+          label: (r.label || '').slice(0, 80),
+        })
+      );
     }
     for (const m of tree.chatMessages.slice(-40)) {
-      batch.set(
-        doc(db, 'trees', tree.id, 'chatMessages', m.id),
-        stripUndefined({
-          ...m,
-          senderName: m.senderName.slice(0, 80),
-          senderPhone: m.senderPhone ? m.senderPhone.slice(0, 32) : undefined,
-          text: m.text.slice(0, 4000),
-          pendingOffline: false,
-        })
+      ops.push((b) =>
+        b.set(
+          doc(db, 'trees', tree.id, 'chatMessages', m.id),
+          cleanForFirestore({
+            ...m,
+            senderName: m.senderName.slice(0, 80),
+            senderPhone: m.senderPhone ? m.senderPhone.slice(0, 32) : undefined,
+            text: m.text.slice(0, 4000),
+            pendingOffline: false,
+          })
+        )
       );
     }
     for (const pm of (tree.privateMessages ?? []).slice(-40)) {
-      batch.set(
-        doc(db, 'trees', tree.id, 'privateMessages', pm.id),
-        stripUndefined({
-          ...pm,
-          senderName: pm.senderName.slice(0, 80),
-          senderPhone: pm.senderPhone.slice(0, 32),
-          recipientName: pm.recipientName.slice(0, 80),
-          recipientPhone: pm.recipientPhone.slice(0, 32),
-          text: pm.text.slice(0, 4000),
-          pendingOffline: false,
-        })
+      ops.push((b) =>
+        b.set(
+          doc(db, 'trees', tree.id, 'privateMessages', pm.id),
+          cleanForFirestore({
+            ...pm,
+            senderName: pm.senderName.slice(0, 80),
+            senderPhone: pm.senderPhone.slice(0, 32),
+            recipientName: pm.recipientName.slice(0, 80),
+            recipientPhone: pm.recipientPhone.slice(0, 32),
+            text: pm.text.slice(0, 4000),
+            pendingOffline: false,
+          })
+        )
       );
     }
 
-    await batch.commit();
-  } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.WRITE, treePath);
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const applyOp of ops.slice(i, i + 400)) {
+        applyOp(batch);
+      }
+      await batch.commit();
     }
+  } catch (error) {
+    handleWriteError(error, OperationType.WRITE, treePath);
   }
 }
 
 export async function replaceTreeInFirestore(tree: FamilyTree): Promise<void> {
   const treePath = `trees/${tree.id}`;
   try {
-    // Delete removed persons/relations first so imported snapshot matches cleanly
+    await setDoc(doc(db, 'trees', tree.id), buildTreeMetaPayload(tree));
+
     const [existingPersons, existingRelations] = await Promise.all([
       getDocs(query(collection(db, 'trees', tree.id, 'persons'), limit(300))),
       getDocs(query(collection(db, 'trees', tree.id, 'relations'), limit(600))),
@@ -144,24 +173,27 @@ export async function replaceTreeInFirestore(tree: FamilyTree): Promise<void> {
     const keepPersonIds = new Set(tree.persons.map((p) => p.id));
     const keepRelIds = new Set(tree.relations.map((r) => r.id));
 
-    const batch = writeBatch(db);
+    const deleteBatch = writeBatch(db);
+    let deletes = 0;
     existingPersons.forEach((snap) => {
       if (!keepPersonIds.has(snap.id)) {
-        batch.delete(snap.ref);
+        deleteBatch.delete(snap.ref);
+        deletes += 1;
       }
     });
     existingRelations.forEach((snap) => {
       if (!keepRelIds.has(snap.id)) {
-        batch.delete(snap.ref);
+        deleteBatch.delete(snap.ref);
+        deletes += 1;
       }
     });
-    await batch.commit();
+    if (deletes > 0) {
+      await deleteBatch.commit();
+    }
 
     await writeFullTreeToFirestore(tree);
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.WRITE, treePath);
-    }
+    handleWriteError(error, OperationType.WRITE, treePath);
   }
 }
 
@@ -176,9 +208,7 @@ export async function upsertPersonInFirestore(
       sanitizePersonForFirestore(person)
     );
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    }
+    handleWriteError(error, OperationType.WRITE, path);
   }
 }
 
@@ -192,9 +222,7 @@ export async function movePersonInFirestore(
   try {
     await updateDoc(doc(db, 'trees', treeId, 'persons', personId), { x, y });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -206,12 +234,10 @@ export async function updatePersonCommentsInFirestore(
   const path = `trees/${treeId}/persons/${personId}`;
   try {
     await updateDoc(doc(db, 'trees', treeId, 'persons', personId), {
-      comments: comments.slice(-100),
+      comments: cleanForFirestore(comments.slice(-100)),
     });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -223,12 +249,10 @@ export async function updatePersonMediaInFirestore(
   const path = `trees/${treeId}/persons/${personId}`;
   try {
     await updateDoc(doc(db, 'trees', treeId, 'persons', personId), {
-      mediaItems: mediaItems.slice(-40),
+      mediaItems: cleanForFirestore(mediaItems.slice(-40)),
     });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -253,9 +277,7 @@ export async function deletePersonInFirestore(
     }
     await batch.commit();
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    }
+    handleWriteError(error, OperationType.DELETE, path);
   }
 }
 
@@ -273,9 +295,7 @@ export async function addRelationInFirestore(
       label: (relation.label || '').slice(0, 80),
     });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+    handleWriteError(error, OperationType.CREATE, path);
   }
 }
 
@@ -287,9 +307,7 @@ export async function deleteRelationInFirestore(
   try {
     await deleteDoc(doc(db, 'trees', treeId, 'relations', relationId));
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    }
+    handleWriteError(error, OperationType.DELETE, path);
   }
 }
 
@@ -305,13 +323,11 @@ export async function updateTreeMetaInFirestore(
   const path = `trees/${treeId}`;
   try {
     await updateDoc(doc(db, 'trees', treeId), {
-      ...stripUndefined(patch),
+      ...cleanForFirestore(patch),
       updatedAt: Date.now(),
     });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -321,18 +337,18 @@ export async function batchLayoutInFirestore(
 ): Promise<void> {
   const path = `trees/${treeId}/persons`;
   try {
-    const batch = writeBatch(db);
-    for (const pos of positions) {
-      batch.update(doc(db, 'trees', treeId, 'persons', pos.id), {
-        x: pos.x,
-        y: pos.y,
-      });
+    for (let i = 0; i < positions.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const pos of positions.slice(i, i + 400)) {
+        batch.update(doc(db, 'trees', treeId, 'persons', pos.id), {
+          x: pos.x,
+          y: pos.y,
+        });
+      }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -344,7 +360,7 @@ export async function postChatMessageInFirestore(
   try {
     await setDoc(
       doc(db, 'trees', treeId, 'chatMessages', message.id),
-      stripUndefined({
+      cleanForFirestore({
         ...message,
         senderName: message.senderName.slice(0, 80),
         senderPhone: message.senderPhone ? message.senderPhone.slice(0, 32) : undefined,
@@ -353,9 +369,7 @@ export async function postChatMessageInFirestore(
       })
     );
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+    handleWriteError(error, OperationType.CREATE, path);
   }
 }
 
@@ -370,9 +384,7 @@ export async function updateChatActionStatusInFirestore(
       actionStatus: status,
     });
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleWriteError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -384,7 +396,7 @@ export async function postPrivateMessageInFirestore(
   try {
     await setDoc(
       doc(db, 'trees', treeId, 'privateMessages', message.id),
-      stripUndefined({
+      cleanForFirestore({
         ...message,
         senderName: message.senderName.slice(0, 80),
         senderPhone: message.senderPhone.slice(0, 32),
@@ -395,9 +407,7 @@ export async function postPrivateMessageInFirestore(
       })
     );
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+    handleWriteError(error, OperationType.CREATE, path);
   }
 }
 
@@ -405,11 +415,10 @@ export async function upsertPresenceInFirestore(
   treeId: string,
   user: PresenceUser
 ): Promise<void> {
-  const path = `trees/${treeId}/presence/${user.clientId}`;
   try {
     await setDoc(
       doc(db, 'trees', treeId, 'presence', user.clientId),
-      stripUndefined({
+      cleanForFirestore({
         clientId: user.clientId,
         name: (user.name || 'Visitante').slice(0, 80),
         phone: user.phone ? user.phone.slice(0, 32) : undefined,
@@ -419,7 +428,7 @@ export async function upsertPresenceInFirestore(
       })
     );
   } catch {
-    // Non-critical presence update failure
+    // Non-critical presence failure
   }
 }
 

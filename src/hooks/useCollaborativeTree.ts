@@ -80,27 +80,34 @@ function getStoredUserProfile(): {
   name: string;
   phone: string;
   explicit: boolean;
+  loggedIn: boolean;
 } {
   try {
+    const loggedInFlag = localStorage.getItem('kissukidi_logged_in_v1') === '1';
     const rawProfile = localStorage.getItem('kissukidi_user_profile_v1');
     if (rawProfile) {
       const parsed = JSON.parse(rawProfile) as { name?: string; phone?: string };
-      if (parsed.name?.trim()) {
+      const cleanName = parsed.name?.trim() ?? '';
+      const cleanPhone = parsed.phone?.trim() ?? '';
+      if (cleanName) {
         return {
-          name: parsed.name.trim(),
-          phone: parsed.phone?.trim() ?? '',
+          name: cleanName,
+          phone: cleanPhone,
           explicit: true,
+          loggedIn: loggedInFlag && Boolean(cleanName && cleanPhone),
         };
       }
     }
     const existing = localStorage.getItem('raizviva_user_name');
     const explicit = localStorage.getItem('raizviva_user_named') === '1';
-    if (existing) return { name: existing, phone: '', explicit };
+    if (existing) {
+      return { name: existing, phone: '', explicit, loggedIn: false };
+    }
     const generated = `Familiar ${Math.floor(100 + Math.random() * 899)}`;
     localStorage.setItem('raizviva_user_name', generated);
-    return { name: generated, phone: '', explicit: false };
+    return { name: generated, phone: '', explicit: false, loggedIn: false };
   } catch {
-    return { name: 'Visitante', phone: '', explicit: false };
+    return { name: 'Visitante', phone: '', explicit: false, loggedIn: false };
   }
 }
 
@@ -121,11 +128,16 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
   const [userName, setUserNameState] = useState<string>(initialUser.name);
   const [userPhone, setUserPhoneState] = useState<string>(initialUser.phone);
   const [hasExplicitName, setHasExplicitName] = useState<boolean>(initialUser.explicit);
+  const [isProfileRegistered, setIsProfileRegistered] = useState<boolean>(
+    initialUser.loggedIn
+  );
 
   const userNameRef = useRef(userName);
   const userPhoneRef = useRef(userPhone);
+  const isProfileRegisteredRef = useRef(isProfileRegistered);
   userNameRef.current = userName;
   userPhoneRef.current = userPhone;
+  isProfileRegisteredRef.current = isProfileRegistered;
 
   const clientIdRef = useRef<string>(getOrCreateClientId());
   const clientColorRef = useRef<string>(
@@ -204,15 +216,19 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
 
   const updateUserProfile = useCallback(
     (name: string, phone?: string) => {
-      const cleanName = name.trim().slice(0, 32) || 'Visitante';
+      const cleanName = name.trim().slice(0, 60) || 'Visitante';
       const cleanPhone =
         phone !== undefined ? phone.trim().slice(0, 24) : userPhoneRef.current;
+
+      const isRegisteredNow = Boolean(name.trim() && cleanPhone);
 
       setUserNameState(cleanName);
       setUserPhoneState(cleanPhone);
       setHasExplicitName(Boolean(name.trim()));
+      setIsProfileRegistered(isRegisteredNow);
       userNameRef.current = cleanName;
       userPhoneRef.current = cleanPhone;
+      isProfileRegisteredRef.current = isRegisteredNow;
 
       try {
         localStorage.setItem('raizviva_user_name', cleanName);
@@ -223,6 +239,9 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
           'kissukidi_user_profile_v1',
           JSON.stringify({ name: cleanName, phone: cleanPhone })
         );
+        if (isRegisteredNow) {
+          localStorage.setItem('kissukidi_logged_in_v1', '1');
+        }
       } catch {
         // ignore storage failures
       }
@@ -234,16 +253,29 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
         userPhone: cleanPhone,
       });
 
-      void upsertPresenceInFirestore(treeId, {
-        clientId: clientIdRef.current,
-        name: cleanName,
-        phone: cleanPhone,
-        color: clientColorRef.current,
-        role: roleOverride ?? treeRef.current?.publicRole ?? 'editor',
-      });
+      if (firestoreActiveRef.current && isRegisteredNow) {
+        void upsertPresenceInFirestore(treeId, {
+          clientId: clientIdRef.current,
+          name: cleanName,
+          phone: cleanPhone,
+          color: clientColorRef.current,
+          role: roleOverride ?? treeRef.current?.publicRole ?? 'editor',
+        });
+      }
     },
     [roleOverride, sendWs, treeId]
   );
+
+  const logoutProfile = useCallback(() => {
+    setIsProfileRegistered(false);
+    isProfileRegisteredRef.current = false;
+    try {
+      localStorage.removeItem('kissukidi_logged_in_v1');
+    } catch {
+      // ignore storage failures
+    }
+    void removePresenceInFirestore(treeId, clientIdRef.current);
+  }, [treeId]);
 
   const setUserName = useCallback(
     (name: string) => {
@@ -382,6 +414,13 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     setLoading(false);
     setError(null);
 
+    const pendingEmptyRef = {
+      persons: false,
+      relations: false,
+      chat: false,
+      priv: false,
+    };
+
     const treeDocRef = doc(db, 'trees', treeId);
     const unsubMeta = onSnapshot(
       treeDocRef,
@@ -407,6 +446,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
           return;
         }
 
+        const wasActive = firestoreActiveRef.current;
         firestoreActiveRef.current = true;
         const meta = snap.data() as TreeMetaPayload;
         setTree((prev) => {
@@ -420,8 +460,22 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
             rootCreatedBy: meta.rootCreatedBy,
             publicRole: meta.publicRole,
             updatedAt: meta.updatedAt,
+            ...(pendingEmptyRef.persons ? { persons: [] } : {}),
+            ...(pendingEmptyRef.relations ? { relations: [] } : {}),
+            ...(pendingEmptyRef.chat ? { chatMessages: [] } : {}),
+            ...(pendingEmptyRef.priv ? { privateMessages: [] } : {}),
           };
         });
+
+        if (!wasActive && isProfileRegisteredRef.current) {
+          void upsertPresenceInFirestore(treeId, {
+            clientId: clientIdRef.current,
+            name: userNameRef.current,
+            phone: userPhoneRef.current,
+            color: clientColorRef.current,
+            role: roleOverride ?? meta.publicRole ?? 'editor',
+          });
+        }
       },
       (err) => {
         if (err.message.toLowerCase().includes('permission')) {
@@ -437,7 +491,12 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     const unsubPersons = onSnapshot(
       personsQuery,
       (snap) => {
-        if (cancelled || snap.empty) return;
+        if (cancelled) return;
+        if (!firestoreActiveRef.current && snap.empty) {
+          pendingEmptyRef.persons = true;
+          return;
+        }
+        pendingEmptyRef.persons = false;
         const persons = snap.docs.map((d) => d.data() as PersonNode);
         setTree((prev) => {
           const base = prev ?? createSeedFamilyTree(treeId);
@@ -459,8 +518,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       relationsQuery,
       (snap) => {
         if (cancelled) return;
-        // Only apply snapshot once tree doc exists so empty initial state doesn't flicker
-        if (!firestoreActiveRef.current && snap.empty) return;
+        if (!firestoreActiveRef.current && snap.empty) {
+          pendingEmptyRef.relations = true;
+          return;
+        }
+        pendingEmptyRef.relations = false;
         const relations = snap.docs.map((d) => d.data() as FamilyRelation);
         setTree((prev) => {
           const base = prev ?? createSeedFamilyTree(treeId);
@@ -483,7 +545,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       chatQuery,
       (snap) => {
         if (cancelled) return;
-        if (!firestoreActiveRef.current && snap.empty) return;
+        if (!firestoreActiveRef.current && snap.empty) {
+          pendingEmptyRef.chat = true;
+          return;
+        }
+        pendingEmptyRef.chat = false;
         const cloudMessages = snap.docs.map((d) => d.data() as ChatMessage);
         const outbox = loadOfflineOutbox();
         const pendingLocal = outbox.publicMessages
@@ -518,7 +584,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       privateQuery,
       (snap) => {
         if (cancelled) return;
-        if (!firestoreActiveRef.current && snap.empty) return;
+        if (!firestoreActiveRef.current && snap.empty) {
+          pendingEmptyRef.priv = true;
+          return;
+        }
+        pendingEmptyRef.priv = false;
         const cloudPriv = snap.docs.map((d) => d.data() as PrivateChatMessage);
         const outbox = loadOfflineOutbox();
         const pendingLocal = outbox.privateMessages
@@ -570,7 +640,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
 
     // Heartbeat presence to Firestore so Mobile & PC see online members on Vercel
     const sendPresenceBeat = () => {
-      if (!firestoreActiveRef.current) return;
+      if (!firestoreActiveRef.current || !isProfileRegisteredRef.current) return;
       void upsertPresenceInFirestore(treeId, {
         clientId: clientIdRef.current,
         name: userNameRef.current,
@@ -717,8 +787,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       relationType: UserRelationInput
     ) => {
       if (effectiveRole === 'viewer') return;
+      const snapshot = treeRef.current;
       const targetPerson =
-        connectToId && tree ? tree.persons.find((p) => p.id === connectToId) : undefined;
+        connectToId && snapshot
+          ? snapshot.persons.find((p) => p.id === connectToId)
+          : undefined;
 
       let newRelation: FamilyRelation | null = null;
       if (targetPerson && targetPerson.id !== newPerson.id) {
@@ -750,7 +823,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
         sendWs({ type: 'relation:add', treeId, relation: newRelation });
       }
     },
-    [commitTreeUpdate, effectiveRole, sendWs, tree, treeId]
+    [commitTreeUpdate, effectiveRole, sendWs, treeId]
   );
 
   const addPersonComment = useCallback(
@@ -760,7 +833,7 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
       const comment: PersonComment = {
         id: `cmt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         authorName: userNameRef.current,
-        authorPhone: userPhoneRef.current || undefined,
+        ...(userPhoneRef.current ? { authorPhone: userPhoneRef.current } : {}),
         text: clean,
         timestamp: Date.now(),
       };
@@ -1204,9 +1277,11 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     userName,
     userPhone,
     hasExplicitName,
+    isProfileRegistered,
     effectiveRole,
     setUserName,
     updateUserProfile,
+    logoutProfile,
     pullMissedMessages,
     upsertPerson,
     createPersonWithRelation,

@@ -7,6 +7,7 @@ import {
   GenealogyToolsModal,
   type GenealogyToolTab,
 } from './components/GenealogyToolsModal.tsx';
+import { LoginGateModal } from './components/LoginGateModal.tsx';
 import { PersonInspectorDrawer } from './components/PersonInspectorDrawer.tsx';
 import {
   NewTreeModal,
@@ -62,9 +63,11 @@ export default function App() {
     userName,
     userPhone,
     hasExplicitName,
+    isProfileRegistered,
     effectiveRole,
     setUserName,
     updateUserProfile,
+    logoutProfile,
     pullMissedMessages,
     upsertPerson,
     createPersonWithRelation,
@@ -518,7 +521,9 @@ export default function App() {
                 tree={tree}
                 currentRole={effectiveRole}
                 userName={userName}
-                onUpdateUserName={setUserName}
+                userPhone={userPhone}
+                onUpdateProfile={updateUserProfile}
+                onLogoutProfile={logoutProfile}
                 onUpdatePublicRole={(role) => updateTreeMeta({ publicRole: role })}
                 onImportTree={replaceTreeSnapshot}
                 onClose={() => setShareModalOpen(false)}
@@ -543,6 +548,16 @@ export default function App() {
             defaultCreatorName={hasExplicitName ? userName : ''}
             onCreateTree={handleCreateNewTree}
             onClose={() => setNewTreeModalOpen(false)}
+          />
+        )}
+
+        {/* Required Simple Name + Phone Login Gate */}
+        {!isProfileRegistered && (
+          <LoginGateModal
+            treeTitle={tree?.title || 'Família Kissukidi'}
+            initialName={hasExplicitName ? userName : ''}
+            initialPhone={userPhone}
+            onSubmit={(name, phone) => updateUserProfile(name, phone)}
           />
         )}
       </main>

@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { Check, Copy, Crown, Download, Globe, Plus, Shield, Upload, X } from 'lucide-react';
+import { Check, Copy, Crown, Download, Globe, LogOut, Plus, Shield, Upload, X } from 'lucide-react';
 import { fullName } from '../shared/kinship.ts';
 import type { FamilyTree, TreeRole } from '../shared/types.ts';
 
@@ -7,7 +7,9 @@ interface ShareModalProps {
   tree: FamilyTree;
   currentRole: TreeRole;
   userName: string;
-  onUpdateUserName: (name: string) => void;
+  userPhone: string;
+  onUpdateProfile: (name: string, phone: string) => void;
+  onLogoutProfile: () => void;
   onUpdatePublicRole: (role: TreeRole) => void;
   onImportTree: (tree: FamilyTree) => void;
   onClose: () => void;
@@ -17,13 +19,16 @@ export function ShareModal({
   tree,
   currentRole,
   userName,
-  onUpdateUserName,
+  userPhone,
+  onUpdateProfile,
+  onLogoutProfile,
   onUpdatePublicRole,
   onImportTree,
   onClose,
 }: ShareModalProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [localName, setLocalName] = useState(userName);
+  const [localPhone, setLocalPhone] = useState(userPhone);
   const [importStatus, setImportStatus] = useState<string | null>(null);
 
   const baseUrl = `${window.location.origin}/?tree=${encodeURIComponent(tree.id)}`;
@@ -120,25 +125,51 @@ export function ShareModal({
         </div>
 
         <div className="mt-4 space-y-4">
-          {/* Your display name */}
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">
-              O teu nome nesta sessão colaborativa
-            </label>
-            <div className="flex gap-2">
+          {/* Your display name & phone */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">
+                A tua identificação (Nome e Telefone)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  onLogoutProfile();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+              >
+                <LogOut className="h-3 w-3" />
+                Trocar utilizador
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
                 type="text"
                 value={localName}
                 onChange={(e) => setLocalName(e.target.value)}
-                onBlur={() => onUpdateUserName(localName)}
-                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                placeholder="Nome completo"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
               />
+              <input
+                type="tel"
+                value={localPhone}
+                onChange={(e) => setLocalPhone(e.target.value)}
+                placeholder="Telefone"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => onUpdateUserName(localName)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                onClick={() => {
+                  if (localName.trim() && localPhone.trim()) {
+                    onUpdateProfile(localName, localPhone);
+                  }
+                }}
+                className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
               >
-                Atualizar
+                Atualizar Perfil
               </button>
             </div>
           </div>
