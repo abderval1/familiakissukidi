@@ -79,6 +79,7 @@ export default function App() {
     sendPrivateMessage,
     resolveProposedAction,
     importParsedBranch,
+    replaceTreeSnapshot,
   } = useCollaborativeTree(treeId, roleOverride);
 
   const [activeView, setActiveView] = useState<'canvas' | 'timeline' | 'map'>('canvas');
@@ -517,6 +518,7 @@ export default function App() {
                 userName={userName}
                 onUpdateUserName={setUserName}
                 onUpdatePublicRole={(role) => updateTreeMeta({ publicRole: role })}
+                onImportTree={replaceTreeSnapshot}
                 onClose={() => setShareModalOpen(false)}
               />
             )}

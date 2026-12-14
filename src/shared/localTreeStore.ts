@@ -15,7 +15,8 @@ import type {
   UserRelationInput,
 } from './types.ts';
 
-const STORAGE_KEY = 'kissukidi_trees_v1';
+const LEGACY_STORAGE_KEY = 'kissukidi_trees_v1';
+const STORAGE_KEY = 'kissukidi_trees_v2';
 const OUTBOX_KEY = 'kissukidi_offline_outbox_v1';
 
 export interface OfflineOutbox {
@@ -27,14 +28,39 @@ function sanitizeTreeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'familia-kissukidi';
 }
 
+function isOldUntouchedDemoSeed(t: FamilyTree): boolean {
+  return (
+    t.id === 'familia-kissukidi' &&
+    t.persons.length === 10 &&
+    t.relations.length === 13 &&
+    t.rootCreatedBy === 'Manuel Kissukidi'
+  );
+}
+
 export function loadAllLocalTrees(): Record<string, FamilyTree> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object') {
-      return parsed as Record<string, FamilyTree>;
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, FamilyTree>;
+      }
     }
+
+    // One-time migration from v1: keep custom user trees, drop stale 10-person demo
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw) as Record<string, FamilyTree>;
+      const migrated: Record<string, FamilyTree> = {};
+      for (const [k, val] of Object.entries(legacyParsed)) {
+        if (val && typeof val === 'object' && !isOldUntouchedDemoSeed(val)) {
+          migrated[k] = val;
+        }
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+
     return {};
   } catch {
     return {};

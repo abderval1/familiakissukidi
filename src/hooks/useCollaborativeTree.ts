@@ -963,6 +963,36 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     [commitTreeUpdate, effectiveRole, sendWs, treeId]
   );
 
+  const replaceTreeSnapshot = useCallback(
+    (incoming: FamilyTree) => {
+      if (effectiveRole === 'viewer') return;
+      const normalized: FamilyTree = {
+        ...incoming,
+        id: treeId,
+        updatedAt: Date.now(),
+      };
+      commitTreeUpdate(() => normalized);
+      sendWs({
+        type: 'tree:meta',
+        treeId,
+        patch: {
+          title: normalized.title,
+          rootLabel: normalized.rootLabel,
+          rootPersonId: normalized.rootPersonId,
+          rootCreatedBy: normalized.rootCreatedBy,
+          publicRole: normalized.publicRole,
+        },
+      });
+      normalized.persons.forEach((p) =>
+        sendWs({ type: 'person:upsert', treeId, person: p })
+      );
+      normalized.relations.forEach((r) =>
+        sendWs({ type: 'relation:add', treeId, relation: r })
+      );
+    },
+    [commitTreeUpdate, effectiveRole, sendWs, treeId]
+  );
+
   // Always include local user in effective online presence when WS isn't connected (e.g. Vercel static)
   const effectivePresence: PresenceUser[] =
     presence.length > 0
@@ -1007,5 +1037,6 @@ export function useCollaborativeTree(treeId: string, roleOverride: TreeRole | nu
     sendPrivateMessage,
     resolveProposedAction,
     importParsedBranch,
+    replaceTreeSnapshot,
   };
 }
