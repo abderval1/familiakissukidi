@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function treeExists(treeId) {
+      return exists(/databases/$(database)/documents/trees/$(treeId));
+    }
+
+    function treeAllowsEdits(treeId) {
+      return get(/databases/$(database)/documents/trees/$(treeId)).data.publicRole != 'viewer';
+    }
+
+    function isValidTreeMeta(data) {
+      return data.keys().hasAll(['id', 'title', 'rootLabel', 'rootCreatedBy', 'publicRole', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'rootLabel', 'rootPersonId', 'rootCreatedBy', 'publicRole', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.rootLabel is string && data.rootLabel.size() >= 1 && data.rootLabel.size() <= 160
+        && (!('rootPersonId' in data) || data.rootPersonId == null || (data.rootPersonId is string && data.rootPersonId.size() <= 64))
+        && data.rootCreatedBy is string && data.rootCreatedBy.size() <= 80
+        && data.publicRole in ['viewer', 'editor', 'admin']
+        && data.updatedAt is number;
+    }
+
+    function isValidPerson(data) {
+      return data.keys().hasAll([
+          'id', 'firstName', 'lastName', 'gender', 'birthDate', 'deathDate',
+          'city', 'country', 'photoUrl', 'occupation', 'notes', 'createdBy', 'x', 'y'
+        ])
+        && data.keys().hasOnly([
+          'id', 'firstName', 'lastName', 'gender', 'birthDate', 'deathDate', 'lifeStatus',
+          'city', 'country', 'photoUrl', 'occupation', 'notes', 'createdBy', 'x', 'y',
+          'mediaItems', 'comments'
+        ])
+        && isValidId(data.id)
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 120
+        && data.lastName is string && data.lastName.size() <= 120
+        && data.gender in ['M', 'F', 'O']
+        && data.birthDate is string && data.birthDate.size() <= 40
+        && data.deathDate is string && data.deathDate.size() <= 40
+        && (!('lifeStatus' in data) || data.lifeStatus in ['alive', 'deceased', 'missing'])
+        && data.city is string && data.city.size() <= 80
+        && data.country is string && data.country.size() <= 80
+        && data.photoUrl is string && data.photoUrl.size() <= 450000
+        && data.occupation is string && data.occupation.size() <= 120
+        && data.notes is string && data.notes.size() <= 2000
+        && data.createdBy is string && data.createdBy.size() <= 80
+        && data.x is number
+        && data.y is number
+        && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 40))
+        && (!('comments' in data) || (data.comments is list && data.comments.size() <= 100));
+    }
+
+    function isValidRelation(data) {
+      return data.keys().hasAll(['id', 'sourceId', 'targetId', 'kind', 'label'])
+        && data.keys().hasOnly(['id', 'sourceId', 'targetId', 'kind', 'label'])
+        && isValidId(data.id)
+        && isValidId(data.sourceId)
+        && isValidId(data.targetId)
+        && data.kind in ['parent_of', 'spouse_of', 'sibling_of', 'grandparent_of', 'uncle_aunt_of']
+        && data.label is string && data.label.size() <= 80;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['id', 'senderName', 'senderType', 'text', 'timestamp'])
+        && data.keys().hasOnly([
+          'id', 'senderName', 'senderPhone', 'senderType', 'text', 'timestamp',
+          'highlightPersonIds', 'animatedPath', 'proposedAction', 'actionStatus', 'pendingOffline'
+        ])
+        && isValidId(data.id)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && (!('senderPhone' in data) || (data.senderPhone is string && data.senderPhone.size() <= 32))
+        && data.senderType in ['user', 'ai']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
+        && data.timestamp is number
+        && (!('highlightPersonIds' in data) || (data.highlightPersonIds is list && data.highlightPersonIds.size() <= 50))
+        && (!('animatedPath' in data) || (data.animatedPath is list && data.animatedPath.size() <= 30))
+        && (!('proposedAction' in data) || data.proposedAction is map)
+        && (!('actionStatus' in data) || data.actionStatus in ['pending', 'accepted', 'dismissed'])
+        && (!('pendingOffline' in data) || data.pendingOffline is bool);
+    }
+
+    function isValidPrivateMessage(data) {
+      return data.keys().hasAll([
+          'id', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone', 'text', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderName', 'senderPhone', 'recipientName', 'recipientPhone', 'text', 'timestamp', 'pendingOffline'
+        ])
+        && isValidId(data.id)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.senderPhone is string && data.senderPhone.size() <= 32
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 80
+        && data.recipientPhone is string && data.recipientPhone.size() <= 32
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
+        && data.timestamp is number
+        && (!('pendingOffline' in data) || data.pendingOffline is bool);
+    }
+
+    function isValidPresence(data) {
+      return data.keys().hasAll(['clientId', 'name', 'color', 'role', 'lastSeen'])
+        && data.keys().hasOnly(['clientId', 'name', 'phone', 'color', 'role', 'lastSeen'])
+        && isValidId(data.clientId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && data.color is string && data.color.size() <= 24
+        && data.role in ['viewer', 'editor', 'admin']
+        && data.lastSeen is number;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Collaborative family trees (link-based, no account required)
+    match /trees/{treeId} {
+      allow get: if isValidId(treeId);
+      allow create: if isValidId(treeId) && isValidTreeMeta(incoming()) && incoming().id == treeId;
+      allow update: if isValidId(treeId)
+        && isValidTreeMeta(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'rootLabel', 'rootPersonId', 'rootCreatedBy', 'publicRole', 'updatedAt'
+        ]);
+
+      match /persons/{personId} {
+        allow list: if isValidId(treeId);
+        allow get: if isValidId(treeId) && isValidId(personId);
+        allow create: if isValidId(treeId) && isValidId(personId)
+          && treeExists(treeId)
+          && treeAllowsEdits(treeId)
+          && isValidPerson(incoming())
+          && incoming().id == personId;
+        allow update: if isValidId(treeId) && isValidId(personId)
+          && treeExists(treeId)
+          && treeAllowsEdits(treeId)
+          && isValidPerson(incoming())
+          && incoming().id == existing().id
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['x', 'y']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['comments']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['mediaItems']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'lastName', 'gender', 'birthDate', 'deathDate', 'lifeStatus',
+              'city', 'country', 'photoUrl', 'occupation', 'notes', 'createdBy', 'x', 'y',
+              'mediaItems', 'comments'
+            ])
+          );
+        allow delete: if isValidId(treeId) && isValidId(personId)
+          && treeExists(treeId)
+          && treeAllowsEdits(treeId);
+      }
+
+      match /relations/{relationId} {
+        allow list: if isValidId(treeId);
+        allow get: if isValidId(treeId) && isValidId(relationId);
+        allow create: if isValidId(treeId) && isValidId(relationId)
+          && treeExists(treeId)
+          && treeAllowsEdits(treeId)
+          && isValidRelation(incoming())
+          && incoming().id == relationId;
+        allow delete: if isValidId(treeId) && isValidId(relationId)
+          && treeExists(treeId)
+          && treeAllowsEdits(treeId);
+      }
+
+      match /chatMessages/{messageId} {
+        allow list: if isValidId(treeId);
+        allow get: if isValidId(treeId) && isValidId(messageId);
+        allow create: if isValidId(treeId) && isValidId(messageId)
+          && treeExists(treeId)
+          && isValidChatMessage(incoming())
+          && incoming().id == messageId;
+        allow update: if isValidId(treeId) && isValidId(messageId)
+          && treeExists(treeId)
+          && isValidChatMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().diff(existing()).affectedKeys().hasOnly(['actionStatus', 'pendingOffline']);
+      }
+
+      match /privateMessages/{messageId} {
+        allow list: if isValidId(treeId);
+        allow get: if isValidId(treeId) && isValidId(messageId);
+        allow create: if isValidId(treeId) && isValidId(messageId)
+          && treeExists(treeId)
+          && isValidPrivateMessage(incoming())
+          && incoming().id == messageId;
+      }
+
+      match /presence/{clientId} {
+        allow list: if isValidId(treeId);
+        allow get: if isValidId(treeId) && isValidId(clientId);
+        allow create, update: if isValidId(treeId) && isValidId(clientId)
+          && treeExists(treeId)
+          && isValidPresence(incoming())
+          && incoming().clientId == clientId;
+        allow delete: if isValidId(treeId) && isValidId(clientId);
+      }
+    }
+  }
+}

@@ -20,6 +20,7 @@ import {
   createLocalTreeRecord,
   saveLocalTree,
 } from './shared/localTreeStore.ts';
+import { writeFullTreeToFirestore } from './shared/firestoreSync.ts';
 import type {
   AnimatedPathStep,
   FamilyTree,
@@ -188,7 +189,7 @@ export default function App() {
       createdBy: string;
     }) => {
       setUserName(data.createdBy);
-      let createdId: string | null = null;
+      let createdTree: FamilyTree | null = null;
       try {
         const res = await fetch('/api/trees', {
           method: 'POST',
@@ -197,18 +198,19 @@ export default function App() {
         });
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
-          const created = (await res.json()) as FamilyTree;
-          saveLocalTree(created);
-          createdId = created.id;
+          createdTree = (await res.json()) as FamilyTree;
+          saveLocalTree(createdTree);
         }
       } catch {
         // Fallback handled below
       }
 
-      if (!createdId) {
-        const localCreated = createLocalTreeRecord(data);
-        createdId = localCreated.id;
+      if (!createdTree) {
+        createdTree = createLocalTreeRecord(data);
       }
+
+      await writeFullTreeToFirestore(createdTree);
+      const createdId = createdTree.id;
 
       const nextUrl = `/?tree=${encodeURIComponent(createdId)}&role=admin`;
       window.history.pushState({}, '', nextUrl);

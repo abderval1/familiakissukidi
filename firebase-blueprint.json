@@ -1,0 +1,150 @@
+{
+  "entities": {
+    "FamilyTreeMeta": {
+      "title": "FamilyTreeMeta",
+      "description": "Metadata and root configuration for a collaborative family tree.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rootLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rootPersonId": { "type": "string", "maxLength": 64 },
+        "rootCreatedBy": { "type": "string", "maxLength": 80 },
+        "publicRole": { "type": "string", "enum": ["viewer", "editor", "admin"] },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "title", "rootLabel", "rootCreatedBy", "publicRole", "updatedAt"]
+    },
+    "PersonNode": {
+      "title": "PersonNode",
+      "description": "A person node on the collaborative genealogy canvas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lastName": { "type": "string", "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["M", "F", "O"] },
+        "birthDate": { "type": "string", "maxLength": 40 },
+        "deathDate": { "type": "string", "maxLength": 40 },
+        "lifeStatus": { "type": "string", "enum": ["alive", "deceased", "missing"] },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 450000 },
+        "occupation": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 80 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "mediaItems": { "type": "array" },
+        "comments": { "type": "array" }
+      },
+      "required": [
+        "id",
+        "firstName",
+        "lastName",
+        "gender",
+        "birthDate",
+        "deathDate",
+        "city",
+        "country",
+        "photoUrl",
+        "occupation",
+        "notes",
+        "createdBy",
+        "x",
+        "y"
+      ]
+    },
+    "FamilyRelation": {
+      "title": "FamilyRelation",
+      "description": "A directed or symmetric kinship edge connecting two people.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kind": {
+          "type": "string",
+          "enum": ["parent_of", "spouse_of", "sibling_of", "grandparent_of", "uncle_aunt_of"]
+        },
+        "label": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "sourceId", "targetId", "kind", "label"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Public real-time family or AI assistant chat message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderPhone": { "type": "string", "maxLength": 32 },
+        "senderType": { "type": "string", "enum": ["user", "ai"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "timestamp": { "type": "number" },
+        "highlightPersonIds": { "type": "array" },
+        "animatedPath": { "type": "array" },
+        "proposedAction": { "type": "object" },
+        "actionStatus": { "type": "string", "enum": ["pending", "accepted", "dismissed"] },
+        "pendingOffline": { "type": "boolean" }
+      },
+      "required": ["id", "senderName", "senderType", "text", "timestamp"]
+    },
+    "PrivateChatMessage": {
+      "title": "PrivateChatMessage",
+      "description": "1-to-1 private family chat message ('puxar no off').",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderPhone": { "type": "string", "maxLength": 32 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "recipientPhone": { "type": "string", "maxLength": 32 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "timestamp": { "type": "number" },
+        "pendingOffline": { "type": "boolean" }
+      },
+      "required": ["id", "senderName", "senderPhone", "recipientName", "recipientPhone", "text", "timestamp"]
+    },
+    "PresenceSession": {
+      "title": "PresenceSession",
+      "description": "Active visitor heartbeat for live presence list across devices.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "color": { "type": "string", "maxLength": 24 },
+        "role": { "type": "string", "enum": ["viewer", "editor", "admin"] },
+        "lastSeen": { "type": "number" }
+      },
+      "required": ["clientId", "name", "color", "role", "lastSeen"]
+    }
+  },
+  "firestore": {
+    "/trees/{treeId}": {
+      "schema": { "$ref": "#/entities/FamilyTreeMeta" },
+      "description": "Top-level family tree metadata document."
+    },
+    "/trees/{treeId}/persons/{personId}": {
+      "schema": { "$ref": "#/entities/PersonNode" },
+      "description": "People belonging to a family tree."
+    },
+    "/trees/{treeId}/relations/{relationId}": {
+      "schema": { "$ref": "#/entities/FamilyRelation" },
+      "description": "Kinship edges belonging to a family tree."
+    },
+    "/trees/{treeId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time public chat & AI messages for a tree."
+    },
+    "/trees/{treeId}/privateMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/PrivateChatMessage" },
+      "description": "Direct 1-to-1 private messages inside a tree."
+    },
+    "/trees/{treeId}/presence/{clientId}": {
+      "schema": { "$ref": "#/entities/PresenceSession" },
+      "description": "Active user presence entries for a tree."
+    }
+  }
+}
